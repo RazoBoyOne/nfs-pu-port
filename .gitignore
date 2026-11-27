@@ -1,0 +1,9 @@
+# Game files are copyrighted EA property: never commit them
+NFS PU/
+*.zip
+# Local tooling and generated data
+tools/venv/
+ghidra/
+build/
+.DS_Store
+recomp/discovered.json
