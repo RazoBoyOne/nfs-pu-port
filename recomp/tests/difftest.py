@@ -89,8 +89,9 @@ subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-Wno-unused-variable', '-I'
                 '-o', lib, os.path.join(work, 't.c')], check=True)
 
 class CPU(ctypes.Structure):
-    _fields_ = [('r', ctypes.c_uint32 * 8)] + [(n, ctypes.c_uint32) for n in
-                ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')]
+    _fields_ = ([('r', ctypes.c_uint32 * 8)] + [(n, ctypes.c_uint32) for n in
+                ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc')])
 
 T = ctypes.CDLL(lib)
 T.t_init.restype = ctypes.c_void_p

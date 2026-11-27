@@ -386,3 +386,146 @@ def lift_string(m):
         rep = 'repe'
     stop = {'rep': '', 'repe': ' if (!flag_zf(c)) break;', 'repne': ' if (flag_zf(c)) break;'}[rep]
     return f"while (c->r[ECX]) {{ {body} c->r[ECX]--;{stop} }}"
+
+
+# ------------------------------------------------------------------ x87 ----
+# Decoded from the opcode bytes (not capstone mnemonics, which are
+# ambiguous for fsub/fsubr in the DC/DE register forms).
+
+PREFIXES = {0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0x9b}
+# D8 /r and DC/DA/DE memory forms: dst = a OP b, a = ST0, b = source
+OPS_ST0 = {0: '{a} + {b}', 1: '{a} * {b}', 4: '{a} - {b}', 5: '{b} - {a}', 6: '{a} / {b}', 7: '{b} / {a}'}
+# DC/DE register forms: dst = ST(i), a = ST(i), b = ST0 (Intel: DC E8+i = FSUB ST(i),ST(0) ...)
+OPS_STI = {0: '{a} + {b}', 1: '{a} * {b}', 4: '{b} - {a}', 5: '{a} - {b}', 6: '{b} / {a}', 7: '{a} / {b}'}
+CONSTS = {0xe8: '1.0', 0xe9: 'M_LN10 / M_LN2', 0xea: 'M_LOG2E', 0xeb: 'M_PI', 0xec: 'M_LN2 / M_LN10',
+          0xed: 'M_LN2', 0xee: '0.0'}
+
+
+def is_x87(ins):
+    b = bytes(ins.bytes)
+    i = 0
+    while i < len(b) and b[i] in PREFIXES:
+        i += 1
+    return i < len(b) and 0xd8 <= b[i] <= 0xdf
+
+
+def lift_x87(ins):
+    x = Ctx(ins)
+    b = bytes(ins.bytes)
+    i = 0
+    while b[i] in PREFIXES:
+        i += 1
+    op, modrm = b[i], b[i + 1]
+    mod, reg, rm = modrm >> 6, (modrm >> 3) & 7, modrm & 7
+    mem = next((o for o in ins.operands if o.type == X86_OP_MEM), None)
+    A = x.addr(mem) if mod != 3 else None
+    E = []
+
+    def bad():
+        raise Unsupported(f"x87 {op:02x} {modrm:02x} ({ins.mnemonic})")
+
+    if mod != 3:
+        # ---------------- memory forms ----------------
+        if op in (0xd8, 0xdc, 0xda, 0xde):
+            src = {0xd8: f"rdf32({A})", 0xdc: f"rdf64({A})",
+                   0xda: f"(double)(int32_t)rd32({A})", 0xde: f"(double)(int16_t)rd16({A})"}[op]
+            E.append(f"double s = {src};")
+            if reg in (2, 3):
+                E.append("fcompare(c, ST(0), s);")
+                if reg == 3:
+                    E.append("fpop(c);")
+            else:
+                E.append("ST(0) = fpr(c, " + OPS_ST0[reg].format(a='ST(0)', b='s') + ");")
+        elif op == 0xd9:
+            if reg == 0: E.append(f"fpush(c, rdf32({A}));")
+            elif reg == 2: E.append(f"wrf32({A}, ST(0));")
+            elif reg == 3: E.append(f"wrf32({A}, ST(0)); fpop(c);")
+            elif reg == 4: E.append(f"fldenv(c, {A});")
+            elif reg == 5: E.append(f"fldcw(c, rd16({A}));")
+            elif reg == 6: E.append(f"fnstenv(c, {A});")
+            elif reg == 7: E.append(f"wr16({A}, (uint16_t)c->cw);")
+            else: bad()
+        elif op == 0xdb:
+            if reg == 0: E.append(f"fpush(c, (double)(int32_t)rd32({A}));")
+            elif reg == 2: E.append(f"wr32({A}, (uint32_t)fist32(ST(0)));")
+            elif reg == 3: E.append(f"wr32({A}, (uint32_t)fist32(ST(0))); fpop(c);")
+            elif reg == 5: E.append(f"fpush(c, rdf80({A}));")
+            elif reg == 7: E.append(f"wrf80({A}, ST(0)); fpop(c);")
+            else: bad()
+        elif op == 0xdd:
+            if reg == 0: E.append(f"fpush(c, rdf64({A}));")
+            elif reg == 2: E.append(f"wrf64({A}, ST(0));")
+            elif reg == 3: E.append(f"wrf64({A}, ST(0)); fpop(c);")
+            elif reg == 4: E.append(f"frstor(c, {A});")
+            elif reg == 6: E.append(f"fnsave(c, {A});")
+            elif reg == 7: E.append(f"wr16({A}, fstsw(c));")
+            else: bad()
+        elif op == 0xdf:
+            if reg == 0: E.append(f"fpush(c, (double)(int16_t)rd16({A}));")
+            elif reg == 2: E.append(f"wr16({A}, (uint16_t)fist16(ST(0)));")
+            elif reg == 3: E.append(f"wr16({A}, (uint16_t)fist16(ST(0))); fpop(c);")
+            elif reg == 5: E.append(f"fpush(c, (double)(int64_t)rd64({A}));")
+            elif reg == 7: E.append(f"wr64({A}, (uint64_t)fist64(ST(0))); fpop(c);")
+            else: bad()
+        else:
+            bad()
+        return "{ " + " ".join(E) + " }"
+
+    # ---------------- register forms ----------------
+    si = f"ST({rm})"
+    if op == 0xd8:
+        if reg in (2, 3):
+            E.append(f"fcompare(c, ST(0), {si});" + (" fpop(c);" if reg == 3 else ""))
+        else:
+            E.append("ST(0) = fpr(c, " + OPS_ST0[reg].format(a='ST(0)', b=si) + ");")
+    elif op in (0xdc, 0xde):
+        if reg in (2, 3):
+            if op == 0xde and modrm == 0xd9:
+                E.append("fcompare(c, ST(0), ST(1)); fpop(c); fpop(c);")  # fcompp
+            elif op == 0xdc:
+                E.append(f"fcompare(c, ST(0), {si});" + (" fpop(c);" if reg == 3 else ""))
+            else:
+                bad()
+        else:
+            E.append(f"{si} = fpr(c, " + OPS_STI[reg].format(a=si, b='ST(0)') + ");")
+            if op == 0xde:
+                E.append("fpop(c);")
+    elif op == 0xd9:
+        if reg == 0:
+            E.append(f"double v = {si}; fpush(c, v);")
+        elif reg == 1:
+            E.append(f"double t = ST(0); ST(0) = {si}; {si} = t;"
+                     f" c->tagempty &= ~((1u << c->top) | (1u << ((c->top + {rm}) & 7)));")
+        elif modrm == 0xd0:
+            pass  # fnop
+        elif modrm == 0xe0: E.append("ST(0) = -ST(0);")
+        elif modrm == 0xe1: E.append("ST(0) = fabs(ST(0));")
+        elif modrm == 0xe4: E.append("fcompare(c, ST(0), 0.0);")
+        elif modrm == 0xe5: E.append("fxam(c);")
+        elif modrm in CONSTS: E.append(f"fpush(c, {CONSTS[modrm]});")
+        elif modrm == 0xf0: E.append("ST(0) = FNEAR(exp2(ST(0)) - 1.0);")
+        elif modrm == 0xf1: E.append("ST(1) = FNEAR(ST(1) * log2(ST(0))); fpop(c);")
+        elif modrm == 0xf2: E.append("ST(0) = FNEAR(tan(ST(0))); fpush(c, 1.0); c->cc &= ~FC2;")
+        elif modrm == 0xf3: E.append("ST(1) = FNEAR(atan2(ST(1), ST(0))); fpop(c);")
+        elif modrm == 0xf8: E.append("fprem(c);")
+        elif modrm == 0xfa: E.append("ST(0) = fpr(c, sqrt(ST(0)));")
+        elif modrm == 0xfc: E.append("ST(0) = nearbyint(ST(0));")
+        elif modrm == 0xfd: E.append("ST(0) = ldexp(ST(0), (int)fmax(fmin(trunc(ST(1)), 100000.0), -100000.0));")
+        elif modrm == 0xfe: E.append("ST(0) = FNEAR(sin(ST(0))); c->cc &= ~FC2;")
+        elif modrm == 0xff: E.append("ST(0) = FNEAR(cos(ST(0))); c->cc &= ~FC2;")
+        else: bad()
+    elif op == 0xdb:
+        if modrm == 0xe2: pass                       # fnclex: exception flags are not modelled
+        elif modrm == 0xe3: E.append("fninit(c);")
+        else: bad()
+    elif op == 0xdd:
+        if reg == 0: E.append(f"c->tagempty |= 1u << ((c->top + {rm}) & 7);")    # ffree
+        elif reg == 2: E.append(f"{si} = ST(0);")
+        elif reg == 3: E.append(f"{si} = ST(0); fpop(c);")
+        else: bad()
+    elif op == 0xdf:
+        if modrm == 0xe0: E.append("set16(c, EAX, fstsw(c));")
+        else: bad()
+    else:
+        bad()
+    return "{ " + " ".join(E) + " }"
