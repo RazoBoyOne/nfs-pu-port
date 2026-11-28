@@ -212,6 +212,7 @@ static inline void fcompare(CPU *c, double a, double b) {
 static inline void fcomi(CPU *c, double a, double b) {
     set_flags_explicit(c, a > b ? 0 : a < b ? F_CF : a == b ? F_ZF : (F_ZF | F_PF | F_CF));
 }
+static inline double xmm_d(CPU *c, int r) { double d; memcpy(&d, &c->xmm[r][0], 8); return d; }
 static inline float xmm_f(CPU *c, int r) { float f; memcpy(&f, &c->xmm[r][0], 4); return f; }
 static inline uint16_t fstsw(CPU *c) { return (uint16_t)((c->cc & FCC) | ((c->top & 7) << 11)); }
 

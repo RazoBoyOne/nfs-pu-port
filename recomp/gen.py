@@ -21,7 +21,8 @@ TAG = sys.argv[4] if len(sys.argv) > 4 else 'main'   # module tag: table symbol 
 os.makedirs(out, exist_ok=True)
 pe = pefile.PE(exe)
 BASE = pe.OPTIONAL_HEADER.ImageBase
-img = pe.get_memory_mapped_image()
+import image as _image
+img = _image.mapped_image(pe)
 disc = json.load(open(disc_path))
 primary = set(disc['primary'])
 entries = sorted(set(disc['primary']) | set(disc['secondary']))
@@ -45,6 +46,12 @@ def insn(a):
         _cache[a] = next(md.disasm(img[a - BASE:a - BASE + 16], a, 1), None)
     return _cache[a]
 
+
+# NFS_EXTERNAL=lo-hi[,lo-hi]: address ranges of other recompiled modules (the patch DLL the exe was
+# hooked into). Calls/jumps there are external, like imports: dispatched at runtime.
+EXTERNAL = [tuple(int(x, 16) for x in r.split('-')) for r in os.environ.get('NFS_EXTERNAL', '').split(',') if r]
+def is_external(va):
+    return any(lo <= va < hi for lo, hi in EXTERNAL)
 
 def is_code(a):
     return any(lo <= a < hi for lo, hi in code_ranges)
@@ -73,7 +80,8 @@ def successors(i):
     if m == 'jmp':
         op = i.operands[0]
         if op.type == X86_OP_IMM:
-            return [op.imm & 0xffffffff]
+            t = op.imm & 0xffffffff
+            return [] if is_external(t) else [t]
         t = table_of(i)
         return sorted(set(t.values())) if t else []
     if m in ('ret', 'retf', 'int3', 'hlt', 'int', 'ud2'):
@@ -105,6 +113,9 @@ def fname(a):
 def goto_or_tail(entry, body, target):
     if target in body:
         return f"goto L_{target:x};"
+    if is_external(target):
+        stats['external tail calls'] += 1
+        return f"{{ dispatch(c, 0x{target:x}u); return; }}"
     if target in primary or target in entries:
         tail_edges[entry].add(target)
         stats['tail calls'] += 1

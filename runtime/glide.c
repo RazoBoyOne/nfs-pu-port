@@ -570,10 +570,23 @@ K(grTexDownloadMipMapLevelPartial) {   /* (tmu, start, thisLod, largeLod, aspect
         t->large_log2 = large; t->small_log2 = lod; t->aspect_log2 = aspect; t->fmt = fmt;
         t->w = lod_w(large, aspect); t->h = lod_h(large, aspect);
         glBindTexture(GL_TEXTURE_2D, t->id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t->w, t->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        /* the whole chain down to the smallest level of this size, so later partial downloads of
+           smaller levels land in defined levels (an incomplete texture samples as black) */
+        int lv = 0;
+        for (int l = large; l >= 0; l--, lv++) {
+            int w = lod_w(l, aspect), h = lod_h(l, aspect);
+            if (w < 1) w = 1; if (h < 1) h = 1;
+            glTexImage2D(GL_TEXTURE_2D, lv, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        t->small_log2 = large;
     }
     int level = large - lod;
+    if (lod < t->small_log2) {
+        t->small_log2 = lod;
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+    }
     int w = lod_w(lod, aspect), h = lod_h(lod, aspect);
     if (w < 1) w = 1; if (h < 1) h = 1;
     int r0 = a[8], r1 = a[9];

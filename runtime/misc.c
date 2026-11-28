@@ -165,6 +165,10 @@ K(crt_atoi) { return (uint32_t)atoi(gstr(a[0])); }
 K(crt_ceil) { fpush(c, ceil(arg_d(a))); return 0; }      /* result in ST(0) */
 K(crt_floor) { fpush(c, floor(arg_d(a))); return 0; }
 K(crt_CIpow) { double y = ST(0); fpop(c); double x = ST(0); ST(0) = pow(x, y); return 0; }   /* _CIpow: args on the x87 stack */
+K(crt_CItan) { ST(0) = tan(ST(0)); return 0; }                                        /* _CItan: arg in ST(0) */
+K(crt_CIatan2) { double x = ST(0); fpop(c); ST(0) = atan2(ST(0), x); return 0; }    /* _CIatan2(y=ST1, x=ST0) */
+K(crt_strchr) { char *r = strchr(gstr(a[0]), (int)(a[1] & 255)); return r ? (uint32_t)((uint8_t *)r - MEM) : 0; }
+K(crt_stricmp) { return (uint32_t)strcasecmp(gstr(a[0]), gstr(a[1])); }
 K(crt_memcpy) { memmove(MEM + a[0], MEM + a[1], a[2]); return a[0]; }
 K(crt_memset) { memset(MEM + a[0], a[1], a[2]); return a[0]; }
 K(crt_sprintf) { return guest_format(gstr(a[0]), 4096, gstr(a[1]), a + 2); }
@@ -197,7 +201,9 @@ static const Import T[] = {
     {"msvcrt", "ceil", crt_ceil, 2, true}, {"msvcrt", "floor", crt_floor, 2, true}, {"msvcrt", "_CIpow", crt_CIpow, 0, true},
     {"msvcrt", "memcpy", crt_memcpy, 3, true}, {"msvcrt", "memset", crt_memset, 3, true},
     {"msvcrt", "sprintf", crt_sprintf, 2, true}, {"msvcrt", "strrchr", crt_strrchr, 2, true},
-    {"msvcrt", "strstr", crt_strstr, 2, true},
+    {"msvcrt", "strstr", crt_strstr, 2, true}, {"msvcrt", "_CItan", crt_CItan, 0, true},
+    {"msvcrt", "_CIatan2", crt_CIatan2, 0, true}, {"msvcrt", "strchr", crt_strchr, 2, true},
+    {"msvcrt", "_stricmp", crt_stricmp, 2, true},
     {"mrbupd", "mrbInitUpdate", mrb_zero, 0, true}, {"mrbupd", "mrbIsRepairNeeded", mrb_zero, 0, true},
     {"mrbupd", "mrbIsUpdateAvailable", mrb_zero, 0, true}, {"mrbupd", "mrbIsPrepareNeeded", mrb_zero, 0, true},
     {"mrbupd", "mrbTermUpdate", mrb_zero, 0, true},

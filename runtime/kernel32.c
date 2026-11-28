@@ -425,6 +425,14 @@ K(GetPrivateProfileStringA) {
     if (!found) { n = snprintf(out, size, "%s", def); if (n >= size) n = size - 1; }
     return n;
 }
+K(GetPrivateProfileIntA) {   /* (section, key, default, file) */
+    uint32_t buf = host_alloc(64);
+    uint32_t args[6] = {a[0], a[1], 0, buf, 64, a[3]};
+    MEM[buf] = 0;
+    GetPrivateProfileStringA(c, args);
+    return MEM[buf] ? (uint32_t)strtol(gstr(buf), NULL, 10) : a[2];
+}
+K(SetErrorMode) { return 0; }
 K(EnumResourceNamesA) { set_last_error(1813); return 0; }
 K(SetEnvironmentVariableW) { return 1; }
 K(SetHandleCount) { return a[0]; }
@@ -564,7 +572,10 @@ static uint32_t module_for(CPU *c, const char *path, bool load) {
     if (!strchr(nm, '.')) strcat(nm, ".dll");
     size_t l = strlen(nm);
     /* every THRASH driver the game asks for (Drivers/<x>/<y>z.dll) is the recompiled OpenGL driver */
-    if (l > 5 && !strcmp(nm + l - 5, "z.dll")) strcpy(nm, thrash_dll());
+    /* any library the game loads from its drivers folder is its THRASH renderer */
+    if (strcmp(nm, "glide3x.dll") &&   /* Glide itself, loaded by the Glide driver from its folder */
+        ((l > 5 && !strcmp(nm + l - 5, "z.dll")) || strcasestr(path, "drivers\\") || strcasestr(path, "drivers/")))
+        strcpy(nm, thrash_dll());
     pthread_mutex_lock(&mod_lock);
     for (int i = 0; i < nmods; i++) if (!strcmp(mods[i].name, nm)) { pthread_mutex_unlock(&mod_lock); return mods[i].base; }
     if (!load) { pthread_mutex_unlock(&mod_lock); return 0; }
@@ -877,7 +888,7 @@ static const Import T[] = {
     S(VirtualFree, 3), S(VirtualProtect, 4), S(IsBadCodePtr, 1), S(LocalFree, 1), S(GlobalMemoryStatus, 1),
     S(GetSystemInfo, 1), S(GetVersion, 0), S(GetVersionExA, 1), S(GetCommandLineA, 0), S(GetStartupInfoA, 1),
     S(GetEnvironmentStrings, 0), S(GetEnvironmentStringsW, 0), S(FreeEnvironmentStringsA, 1),
-    S(FreeEnvironmentStringsW, 1), S(SetEnvironmentVariableA, 2), S(GetEnvironmentVariableA, 3), S(GetPrivateProfileStringA, 6), S(EnumResourceNamesA, 4), S(SetEnvironmentVariableW, 2),
+    S(FreeEnvironmentStringsW, 1), S(SetEnvironmentVariableA, 2), S(GetEnvironmentVariableA, 3), S(GetPrivateProfileStringA, 6), S(GetPrivateProfileIntA, 4), S(SetErrorMode, 1), S(EnumResourceNamesA, 4), S(SetEnvironmentVariableW, 2),
     S(SetHandleCount, 1), S(SetStdHandle, 2), S(GetStdHandle, 1), S(GetLastError, 0), S(SetLastError, 1),
     S(SetUnhandledExceptionFilter, 1), S(UnhandledExceptionFilter, 1), S(DisableThreadLibraryCalls, 1),
     S(DebugBreak, 0), S(OutputDebugStringA, 1), S(RaiseException, 4), S(RtlUnwind, 4), S(FormatMessageA, 7),

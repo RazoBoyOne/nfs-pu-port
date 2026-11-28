@@ -181,5 +181,11 @@ void registry_init(void) {
         if (!load(p)) LOG("warning: no registry (%s missing)", p);
         save();
     }
+    /* nfs5.exe checks the DirectX version: report DirectX 7 (the game's own DirectX use is emulated) */
+    if (!find_val("HKLM\\Software\\Microsoft\\DirectX", "Version")) {
+        const char *v = "4.07.00.0700";
+        set_val("HKLM\\Software\\Microsoft\\DirectX", "Version", 1, (const uint8_t *)v, strlen(v) + 1);
+        save();
+    }
     register_imports(T, sizeof T / sizeof T[0]);
 }

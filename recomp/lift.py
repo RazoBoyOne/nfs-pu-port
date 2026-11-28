@@ -107,6 +107,12 @@ def xmm_index(ins, op):
 
 def lift_sse_scalar(x, ins, m, ops):
     d, s_ = ops
+    if m == 'cvttsd2si':   # truncate a double to int32; out of range / NaN -> 0x80000000 (integer indefinite)
+        if s_.type == X86_OP_MEM:
+            src = f"rdf64({x.addr(s_)})"
+        else:
+            src = f"xmm_d(c, {xmm_index(ins, s_)})"
+        return "{ " + f"double v = {src}; double t = trunc(v); " + x.write(d, "(uint32_t)((t >= -2147483648.0 && t <= 2147483647.0) ? (int32_t)t : (int32_t)0x80000000)") + " }"
     if m == 'movss':
         if d.type == X86_OP_REG and s_.type == X86_OP_MEM:     # load: upper lanes zeroed
             return "{ " + f"c->xmm[{xmm_index(ins, d)}][0] = rd32({x.addr(s_)}); c->xmm[{xmm_index(ins, d)}][1] = c->xmm[{xmm_index(ins, d)}][2] = c->xmm[{xmm_index(ins, d)}][3] = 0;" + " }"
@@ -135,7 +141,7 @@ def lift(ins):
     if m in ('emms', 'femms'):
         return "{ c->tagempty = 0xffu; }"   # exact: marks all x87 registers empty
     # scalar SSE float moves/compares (used by compiler-generated code in the OpenGL driver)
-    if m in ('movss', 'comiss', 'ucomiss'):
+    if m in ('movss', 'comiss', 'ucomiss', 'cvttsd2si'):
         return lift_sse_scalar(x, ins, m, ops)
     if m.startswith('cmov'):
         return "{ " + f"if (cond(c, {cond_index(m, 'cmov')})) {{ {x.write(ops[0], x.read(ops[1], x.size(ops[0])))} }}" + " }"

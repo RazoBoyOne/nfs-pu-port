@@ -21,7 +21,9 @@ exe, ghidra_tsv, out_path = sys.argv[1:4]
 BLACKLIST = {int(x, 16) for x in sys.argv[4].split(',')} if len(sys.argv) > 4 and sys.argv[4] else set()
 pe = pefile.PE(exe)
 BASE = pe.OPTIONAL_HEADER.ImageBase
-img = pe.get_memory_mapped_image()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import image as _image
+img = _image.mapped_image(pe)
 def code_end(s):
     """end of a code section: VirtualSize, extended over non-zero bytes a patch appended in the raw slack"""
     end = s.VirtualAddress + s.Misc_VirtualSize
@@ -31,6 +33,12 @@ def code_end(s):
 CODE = [(BASE + s.VirtualAddress, BASE + code_end(s))
         for s in pe.sections if s.Characteristics & 0x20000000]   # patches may add code past VirtualSize
 
+# NFS_EXTERNAL=lo-hi[,lo-hi]: address ranges of other recompiled modules (the patch DLL the exe was
+# hooked into). Calls/jumps there are external, like imports: dispatched at runtime.
+EXTERNAL = [tuple(int(x, 16) for x in r.split('-')) for r in os.environ.get('NFS_EXTERNAL', '').split(',') if r]
+def is_external(va):
+    return any(lo <= va < hi for lo, hi in EXTERNAL)
+
 def is_code(va):
     return any(lo <= va < hi for lo, hi in CODE)
 
@@ -38,11 +46,7 @@ def dword(va):
     return int.from_bytes(img[va - BASE:va - BASE + 4], 'little')
 
 # Every relocated slot holds an absolute address: the ground truth for pointers.
-reloc_slots = set()
-for blk in pe.DIRECTORY_ENTRY_BASERELOC:
-    for e in blk.entries:
-        if e.type == 3:  # IMAGE_REL_BASED_HIGHLOW
-            reloc_slots.add(BASE + e.rva)
+reloc_slots = _image.reloc_slots(pe)   # from the PE, or synthesized (NFS_RELOCS)
 # A slot loaded at the preferred base holds an address inside the image. Slots that do not are
 # stale: a binary patch overwrote the instruction there (seen in the patched Glide THRASH driver).
 _size = pe.OPTIONAL_HEADER.SizeOfImage
@@ -146,6 +150,8 @@ def explore(entry, provisional, source=''):
         while True:
             if va in seen or va in insn_at:
                 break
+            if is_external(va):
+                break   # jump into another module: an external tail call
             if not is_code(va):
                 return f"flows out of code at {va:#x}"
             ins = decode_one(va)
@@ -176,9 +182,12 @@ def explore(entry, provisional, source=''):
                 op = ins.operands[0]
                 if op.type == X86_OP_IMM:
                     tgt = op.imm & 0xffffffff
-                    if not is_code(tgt):
+                    if is_external(tgt):
+                        pass   # call into another module
+                    elif not is_code(tgt):
                         return f"call outside code at {va:#x}"
-                    local_calls.add(tgt)
+                    else:
+                        local_calls.add(tgt)
                 va = nxt
                 continue
             if m == 'jmp':
@@ -247,6 +256,13 @@ if ghidra_tsv != '-':
     for line in open(ghidra_tsv).read().splitlines()[1:]:
         pending.append((int(line.split('\t')[0], 16), 'ghidra', True))
 drain()
+# 2b. NFS_SECONDARY_SEEDS=<file of hex addresses>: places a patch DLL jumps back to (after its hook)
+#     inside existing functions. They become secondary entries (labels callable from outside), so
+#     loops through them stay inside one C function.
+if os.environ.get('NFS_SECONDARY_SEEDS'):
+    for line in open(os.environ['NFS_SECONDARY_SEEDS']).read().split():
+        pending.append((int(line, 16), 'patch-return', True))
+    drain()
 # 3. Relocated pointers into code (vtables, callbacks, push offset func, ...).
 #    A relocated value is a possible function pointer only when it is an
 #    immediate operand or sits in data. Memory displacements ([table + eax])

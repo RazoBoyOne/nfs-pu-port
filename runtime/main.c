@@ -14,10 +14,18 @@
 uint8_t *MEM;
 const GuestFunc *GUEST_FUNCS;
 unsigned GUEST_FUNCS_COUNT;
+/* the OpenGL THRASH driver shares 0x10000000 with nfs5.dll: only linked with -DNFS_WITH_GL_DRIVER */
+#ifdef NFS_WITH_GL_DRIVER
 extern const GuestFunc GUEST_FUNCS_gl[];
 extern const unsigned GUEST_FUNCS_gl_COUNT;
+#else
+static const GuestFunc GUEST_FUNCS_gl[1];
+static const unsigned GUEST_FUNCS_gl_COUNT = 0;
+#endif
 extern const GuestFunc GUEST_FUNCS_glide[];
 extern const unsigned GUEST_FUNCS_glide_COUNT;
+extern const GuestFunc GUEST_FUNCS_nfs5dll[];
+extern const unsigned GUEST_FUNCS_nfs5dll_COUNT;
 int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
 
@@ -399,6 +407,28 @@ static void install_crash_handler(void) {
     sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGABRT, &sa, 0);
 }
 
+/* statically imported DLLs that are real (recompiled) PE images: loaded once, DllMain run later */
+static struct { char name[32]; uint32_t base; } real_dlls[8];
+static int nreal;
+uint32_t pe_export(uint32_t base, const char *name);
+uint32_t load_pe(const char *path);
+static uint32_t real_dll_export(const char *dll, const char *fn) {
+    if (strcasecmp(dll, "nfs5.dll")) return 0;
+    int i;
+    for (i = 0; i < nreal; i++) if (!strcasecmp(real_dlls[i].name, dll)) break;
+    if (i == nreal) {
+        char p[1100]; snprintf(p, sizeof p, "%s/%s", GAME_DIR, dll);
+        snprintf(real_dlls[nreal].name, 32, "%s", dll);
+        real_dlls[nreal].base = load_pe(p);
+        nreal++;
+    }
+    uint32_t a = pe_export(real_dlls[i].base, fn);
+    if (!a) fatal("%s has no export %s", dll, fn);
+    return a;
+}
+void attach_real_dlls(CPU *c) { for (int i = 0; i < nreal; i++) pe_attach(c, real_dlls[i].base); }
+uint32_t real_dll_base(const char *dll) { for (int i = 0; i < nreal; i++) if (!strcasecmp(real_dlls[i].name, dll)) return real_dlls[i].base; return 0; }
+
 uint32_t load_pe(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) fatal("cannot open %s", path);
@@ -432,7 +462,8 @@ uint32_t load_pe(const char *path) {
             char nm[64];
             if (e & 0x80000000u) snprintf(nm, sizeof nm, "#%u", e & 0xffff);
             else snprintf(nm, sizeof nm, "%s", gstr(base + e + 2));
-            uint32_t t = thunk_for(dll, nm);
+            uint32_t t = real_dll_export(dll, nm);
+            if (!t) t = thunk_for(dll, nm);
             if (!t) { t = thunk_new(strdup(dll), strdup(nm), NULL, 0, false); missing++; TRACE("missing import %s!%s", dll, nm); }
             wr32(base + iat + 4 * k, t);
             total++;
@@ -501,8 +532,9 @@ int main(int argc, char **argv) {
     static GuestFunc merged[16384];
     unsigned n = 0;
     const struct { const GuestFunc *t; unsigned c; } mods[] = {   /* ascending address ranges */
-        {GUEST_FUNCS_main, GUEST_FUNCS_main_COUNT}, {GUEST_FUNCS_gl, GUEST_FUNCS_gl_COUNT}, {GUEST_FUNCS_glide, GUEST_FUNCS_glide_COUNT}};
-    for (unsigned k = 0; k < 3; k++) {
+        {GUEST_FUNCS_main, GUEST_FUNCS_main_COUNT}, {GUEST_FUNCS_nfs5dll, GUEST_FUNCS_nfs5dll_COUNT},
+        {GUEST_FUNCS_gl, GUEST_FUNCS_gl_COUNT}, {GUEST_FUNCS_glide, GUEST_FUNCS_glide_COUNT}};
+    for (unsigned k = 0; k < 4; k++) {
         if (n + mods[k].c > 16384) fatal("function table too small");
         memcpy(merged + n, mods[k].t, mods[k].c * sizeof *merged);
         n += mods[k].c;
@@ -512,9 +544,47 @@ int main(int argc, char **argv) {
         if (merged[i - 1].addr >= merged[i].addr) fatal("function tables overlap");
 
     char path[1100];
-    snprintf(path, sizeof path, "%s/Porsche.exe", GAME_DIR);
+    /* the community-patched build (nfs5.exe + nfs5.dll), as the player runs it on Windows */
+    const char *exe_name = getenv("NFS_EXE") ? getenv("NFS_EXE") : "nfs5.exe";
+    snprintf(path, sizeof path, "%s/%s", GAME_DIR, exe_name);
     load_pe(path);
 
+    /* NFS_EXTRACT_PATCHES=<file>: run the patch DLL's DllMain on the exe image and write every byte
+       range of the exe it changed (address, length, bytes); used to recompile the patched code */
+    const char *xp = getenv("NFS_EXTRACT_PATCHES");
+    if (xp) {
+        FILE *f = fopen(path, "rb"); fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+        uint8_t *b = malloc(n); fread(b, 1, n, f); fclose(f);
+        uint32_t pe = *(uint32_t *)(b + 0x3c), size = *(uint32_t *)(b + pe + 24 + 56);
+        uint8_t *orig = malloc(size);
+        memcpy(orig, MEM + IMAGE_BASE, size);
+        CPU *c = guest_cpu_new(0x100000); tls_cpu = c;
+        attach_real_dlls(c);
+        FILE *o = fopen(xp, "wb");
+        int ranges = 0; uint32_t bytes = 0;
+        for (uint32_t i = 0; i < size; ) {
+            if (MEM[IMAGE_BASE + i] == orig[i]) { i++; continue; }
+            uint32_t j = i;
+            while (j < size && (MEM[IMAGE_BASE + j] != orig[j] || (j + 1 < size && MEM[IMAGE_BASE + j + 1] != orig[j + 1]))) j++;
+            uint32_t addr = IMAGE_BASE + i, len = j - i;
+            fwrite(&addr, 4, 1, o); fwrite(&len, 4, 1, o); fwrite(MEM + addr, 1, len, o);
+            LOG("patch %#x +%u", addr, len);
+            ranges++; bytes += len; i = j;
+        }
+        fclose(o);
+        LOG("extracted %d patched ranges, %u bytes -> %s", ranges, bytes, xp);
+        /* and the patch DLL's own memory after its DllMain: its trampolines jump back into the exe */
+        uint32_t db = real_dll_base("nfs5.dll");
+        if (db) {
+            uint32_t dsz = rd32(db + rd32(db + 0x3c) + 24 + 56);
+            char dp[1100]; snprintf(dp, sizeof dp, "%s.dllmem", xp);
+            FILE *m = fopen(dp, "wb"); fwrite(&db, 4, 1, m); fwrite(MEM + db, 1, dsz, m); fclose(m);
+        }
+        exit(0);
+    }
+
+    /* statically imported DLLs initialize before the exe (nfs5.dll patches the game here) */
+    { CPU *c = guest_cpu_new(0x100000); tls_cpu = c; attach_real_dlls(c); tls_cpu = NULL; }
     uint32_t entry = IMAGE_BASE + rd32(IMAGE_BASE + rd32(IMAGE_BASE + 0x3c) + 24 + 16);
     host_video_init();
     run_main_thread(entry);

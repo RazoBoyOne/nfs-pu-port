@@ -531,6 +531,12 @@ static uint32_t change_mode(uint32_t dm) {
 }
 K(ChangeDisplaySettingsA) { return change_mode(a[0]); }
 K(ChangeDisplaySettingsExA) { return change_mode(a[1]); }
+K(GetWindowRect) {
+    Win *w = win_get(a[0]);
+    int ww = w ? (int)w->w : disp_w, hh = w ? (int)w->h : disp_h;
+    wr32(a[1], 0); wr32(a[1] + 4, 0); wr32(a[1] + 8, ww); wr32(a[1] + 12, hh);
+    return 1;
+}
 K(GetDC) { return 0x20000 + (a[0] & 0xffff); }
 K(GetWindowThreadProcessId) {
     Win *w = win_get(a[0]);
@@ -554,7 +560,7 @@ static const Import T[] = {
     S(SetWindowLongA, 3), S(CallWindowProcA, 5), S(SendMessageA, 4), S(GetClassLongA, 2), S(SetClassLongA, 3),
     S(GetWindowPlacement, 2), S(SetWindowPlacement, 2), S(MonitorFromWindow, 2), S(GetMonitorInfoA, 2),
     S(EnumDisplayDevicesA, 4), S(EnumDisplaySettingsA, 3), S(ChangeDisplaySettingsA, 2),
-    S(ChangeDisplaySettingsExA, 5), S(GetDC, 1), S(GetWindowThreadProcessId, 2),
+    S(ChangeDisplaySettingsExA, 5), S(GetDC, 1), S(GetWindowRect, 2), S(GetWindowThreadProcessId, 2),
 };
 void user32_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
 

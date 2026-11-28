@@ -27,7 +27,7 @@ img, BASE = D['img'], D['BASE']
 md = Cs(CS_ARCH_X86, CS_MODE_32); md.detail = True
 
 CONTROL = ('j', 'call', 'ret', 'loop')
-SSE_SCALAR = {'movss', 'comiss', 'ucomiss'}   # the only SSE the lifter supports
+SSE_SCALAR = {'movss', 'comiss', 'ucomiss', 'cvttsd2si'}   # the only SSE the lifter supports
 SKIP = {'int3', 'int', 'hlt', 'cpuid', 'rdtsc', 'daa', 'das', 'aaa'}
 
 def form(ins):
