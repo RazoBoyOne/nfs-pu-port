@@ -130,55 +130,14 @@ static void hud_draw(int ww, int wh, float frame_ms) {
         }
     }
     if (!hud_on) return;
-    float avg = 0; int n = ft_pos < 240 ? ft_pos : 240;
-    for (int i = 0; i < n; i++) avg += ft_hist[i];
+    int n = ft_pos < 240 ? ft_pos : 240;
+    float avg = 0;
+    for (int i = 0; i < n; i++) avg += ft_hist[(ft_pos - 1 - i + 240) % 240];
     avg = n ? avg / n : 0;
-    glPushAttrib(GL_ALL_ATTRIB_BITS);
-    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, ww, wh, 0, -1, 1);
-    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
-    glMatrixMode(GL_TEXTURE); glPushMatrix(); glLoadIdentity();
-    for (int u = 3; u >= 0; u--) { glActiveTexture(GL_TEXTURE0 + u); glDisable(GL_TEXTURE_2D); }
-    glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_FOG); glDisable(GL_CULL_FACE);
-    glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_LIGHTING);
-    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glViewport(0, 0, ww, wh);
-    float s = wh / 900.0f; if (s < 1) s = 1;
-    float bx = 16 * s, by = 16 * s, bw = 330 * s, bh = 160 * s;
-    glColor4f(0, 0, 0, 0.6f);
-    glBegin(GL_QUADS); glVertex2f(bx, by); glVertex2f(bx + bw, by); glVertex2f(bx + bw, by + bh); glVertex2f(bx, by + bh); glEnd();
-    char t[64];
-    glColor4f(1, 1, 1, 1);
-    snprintf(t, sizeof t, "FPS %.0f", avg > 0 ? 1000.0f / avg : 0.0f);
-    hud_text(bx + 10 * s, by + 10 * s, 4 * s, t);
-    snprintf(t, sizeof t, "%.1f ms", avg);
-    hud_text(bx + 160 * s, by + 10 * s, 4 * s, t);
-    /* graph: last 240 frames, 0..50 ms; guide lines at 8.3 ms (120 Hz) and 16.7 ms (60 Hz) */
-    float gx = bx + 10 * s, gy = by + 40 * s, gw = bw - 20 * s, gh = 60 * s;
-    glColor4f(1, 1, 1, 0.25f);
-    glBegin(GL_LINES);
-    for (int k = 0; k < 2; k++) { float ly = gy + gh - gh * (k ? 16.7f : 8.3f) / 50; glVertex2f(gx, ly); glVertex2f(gx + gw, ly); }
-    glEnd();
-    glBegin(GL_QUADS);
-    for (int i = 0; i < n; i++) {
-        float v = ft_hist[(ft_pos - n + i + 240) % 240];
-        float h = gh * (v > 50 ? 50 : v) / 50;
-        if (v <= 8.4f) glColor4f(0.3f, 1, 0.3f, 0.9f); else if (v <= 17) glColor4f(1, 1, 0.3f, 0.9f); else glColor4f(1, 0.3f, 0.3f, 0.9f);
-        float x0 = gx + gw * i / 240, x1 = gx + gw * (i + 1) / 240;
-        glVertex2f(x0, gy + gh - h); glVertex2f(x1, gy + gh - h); glVertex2f(x1, gy + gh); glVertex2f(x0, gy + gh);
-    }
-    glEnd();
-    /* CPU / GPU / memory and the two resolutions */
-    extern volatile float stat_cpu, stat_gpu, stat_ram_mb;
-    glColor4f(1, 1, 1, 1);
-    snprintf(t, sizeof t, "CPU %.0f%%  GPU %.0f%%  RAM %.0f MB", stat_cpu < 0 ? 0 : stat_cpu, stat_gpu < 0 ? 0 : stat_gpu, stat_ram_mb < 0 ? 0 : stat_ram_mb);
-    hud_text(bx + 10 * s, by + 108 * s, 3 * s, t);
-    snprintf(t, sizeof t, "%dx%d -> %dx%d", game_w, game_h, fbo_w, fbo_h);
-    hud_text(bx + 10 * s, by + 132 * s, 3 * s, t);
-    glMatrixMode(GL_TEXTURE); glPopMatrix();
-    glMatrixMode(GL_PROJECTION); glPopMatrix();
-    glMatrixMode(GL_MODELVIEW); glPopMatrix();
-    glPopAttrib();
-    glActiveTexture(GL_TEXTURE0);
+    const char *drv = getenv("NFS_DRIVER");
+    void hud_render(int, int, const float *, int, int, int, float, int, int, int, int, const char *);
+    hud_render(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
+               drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL");
 }
 static void LOG_FPS(double f) { if (getenv("NFS_FPS")) LOG("fps %.1f", f); }
 static void texstat_dump(void);
@@ -205,6 +164,18 @@ static void present(void) {
         uint64_t tnow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         hud_draw(ww, wh, last_present ? (tnow - last_present) / 1e6f : 0);
         last_present = tnow;
+        /* debug: NFS_SHOT_WINDOW=<file.ppm> saves the final window image (with the HUD) every 120 frames */
+        static int wn;
+        const char *wf = getenv("NFS_SHOT_WINDOW");
+        if (wf && ++wn % 120 == 0) {
+            uint8_t *px = malloc((size_t)ww * wh * 3);
+            glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0); glReadBuffer(GL_BACK);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, ww, wh, GL_RGB, GL_UNSIGNED_BYTE, px);
+            FILE *f = fopen(wf, "wb");
+            if (f) { fprintf(f, "P6 %d %d 255\n", ww, wh); for (int y = wh - 1; y >= 0; y--) fwrite(px + (size_t)y * ww * 3, 1, (size_t)ww * 3, f); fclose(f); }
+            free(px);
+        }
     }
     static int checks;
     if (getenv("NFS_SHOT") && checks++ % 300 == 299) {   /* debug: where on the window did the image land */
