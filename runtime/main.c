@@ -12,6 +12,10 @@
 #include <mach-o/dyld.h>
 
 uint8_t *MEM;
+const GuestFunc *GUEST_FUNCS;
+unsigned GUEST_FUNCS_COUNT;
+extern const GuestFunc GUEST_FUNCS_gl[];
+extern const unsigned GUEST_FUNCS_gl_COUNT;
 int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
 
@@ -325,7 +329,7 @@ uint32_t new_teb(uint32_t stack_lo, uint32_t stack_hi, uint32_t *tid) {
 }
 
 /* ---------------- loader ---------------- */
-static void load_image(const char *path) {
+uint32_t load_pe(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) fatal("cannot open %s", path);
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
@@ -333,11 +337,14 @@ static void load_image(const char *path) {
     if (fread(b, 1, n, f) != (size_t)n) fatal("read %s", path);
     fclose(f);
     uint32_t pe = *(uint32_t *)(b + 0x3c);
-    if (memcmp(b + pe, "PE\0\0", 4)) fatal("not a PE file");
+    if (memcmp(b + pe, "PE\0\0", 4)) fatal("not a PE file: %s", path);
     uint16_t nsec = *(uint16_t *)(b + pe + 6), optsz = *(uint16_t *)(b + pe + 20);
     uint8_t *opt = b + pe + 24;
-    uint32_t base = *(uint32_t *)(opt + 28), hdrs = *(uint32_t *)(opt + 60);
-    if (base != IMAGE_BASE) fatal("unexpected image base %#x", base);
+    uint32_t base = *(uint32_t *)(opt + 28), hdrs = *(uint32_t *)(opt + 60), size = *(uint32_t *)(opt + 56);
+    /* the recompiled code has the preferred base baked in: the space must be free */
+    for (uint32_t p = base; p < base + size; p += 4096)
+        for (int k = 0; k < 4096; k += 64)
+            if (*(uint64_t *)(MEM + p + k)) fatal("address range of %s is not free", path);
     memcpy(MEM + base, b, hdrs);
     uint8_t *sec = opt + optsz;
     for (int i = 0; i < nsec; i++, sec += 40) {
@@ -347,7 +354,7 @@ static void load_image(const char *path) {
     /* imports: every IAT slot gets a thunk (unimplemented ones abort with their name) */
     uint32_t imp = *(uint32_t *)(opt + 104);
     int total = 0, missing = 0;
-    for (uint32_t d = base + imp; rd32(d + 12); d += 20) {
+    for (uint32_t d = base + imp; imp && rd32(d + 12); d += 20) {
         const char *dll = gstr(base + rd32(d + 12));
         uint32_t ilt = rd32(d) ? rd32(d) : rd32(d + 16), iat = rd32(d + 16);
         for (int k = 0; rd32(base + ilt + 4 * k); k++) {
@@ -361,8 +368,32 @@ static void load_image(const char *path) {
             total++;
         }
     }
-    LOG("loaded %s: %d imports, %d not implemented yet", path, total, missing);
+    LOG("loaded %s at %#x: %d imports, %d not implemented yet", path, base, total, missing);
     free(b);
+    return base;
+}
+
+static uint32_t pe_opt(uint32_t base) { return base + rd32(base + 0x3c) + 24; }
+
+uint32_t pe_export(uint32_t base, const char *name) {
+    uint32_t ed = rd32(pe_opt(base) + 96);
+    if (!ed) return 0;
+    ed += base;
+    uint32_t obase = rd32(ed + 16), nfun = rd32(ed + 20), nnames = rd32(ed + 24);
+    uint32_t funcs = base + rd32(ed + 28), names = base + rd32(ed + 32), ords = base + rd32(ed + 36);
+    uint32_t idx = 0xffffffffu;
+    if (name[0] == '#') idx = strtoul(name + 1, NULL, 10) - obase;
+    else
+        for (uint32_t i = 0; i < nnames; i++)
+            if (!strcmp(gstr(base + rd32(names + 4 * i)), name)) { idx = rd16(ords + 2 * i); break; }
+    return idx < nfun && rd32(funcs + 4 * idx) ? base + rd32(funcs + 4 * idx) : 0;
+}
+
+void pe_attach(CPU *c, uint32_t base) {
+    uint32_t ep = rd32(pe_opt(base) + 16);
+    if (!ep) return;
+    uint32_t args[3] = {base, 1, 0};
+    if (!call_guest(c, base + ep, 3, args)) fatal("DllMain of the module at %#x failed", base);
 }
 
 int main(int argc, char **argv) {
@@ -384,9 +415,18 @@ int main(int argc, char **argv) {
     peb = host_alloc(0x1000);
 
     kernel32_init(); user32_init(); misc_init(); registry_init(); dinput_init(); ddraw_init(); dsound_init();
+    /* all recompiled modules' function tables, merged (each is sorted, address ranges do not overlap) */
+    static GuestFunc merged[16384];
+    if (GUEST_FUNCS_main_COUNT + GUEST_FUNCS_gl_COUNT > 16384) fatal("function table too small");
+    memcpy(merged, GUEST_FUNCS_main, GUEST_FUNCS_main_COUNT * sizeof *merged);
+    memcpy(merged + GUEST_FUNCS_main_COUNT, GUEST_FUNCS_gl, GUEST_FUNCS_gl_COUNT * sizeof *merged);
+    GUEST_FUNCS = merged; GUEST_FUNCS_COUNT = GUEST_FUNCS_main_COUNT + GUEST_FUNCS_gl_COUNT;
+    for (unsigned i = 1; i < GUEST_FUNCS_COUNT; i++)
+        if (merged[i - 1].addr >= merged[i].addr) fatal("function tables overlap");
+
     char path[1100];
     snprintf(path, sizeof path, "%s/Porsche.exe", GAME_DIR);
-    load_image(path);
+    load_pe(path);
 
     uint32_t entry = IMAGE_BASE + rd32(IMAGE_BASE + rd32(IMAGE_BASE + 0x3c) + 24 + 16);
     host_video_init();

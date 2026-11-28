@@ -72,7 +72,7 @@ typedef struct WinReq { Win *w; } WinReq;
 static void main_create_window(void *p) {
     Win *w = ((WinReq *)p)->w;
     int sw = w->w * 2, sh = w->h * 2;
-    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_METAL);
+    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
     if (!w->sdl) fatal("SDL_CreateWindow: %s", SDL_GetError());
 }
 static void main_resize_window(void *p) {
@@ -88,6 +88,12 @@ static void main_cursor(void *p) { if (*(int *)p) SDL_ShowCursor(); else SDL_Hid
 void host_video_init(void) {
     t0 = ms_now();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) fatal("SDL_Init: %s", SDL_GetError());
+    /* legacy (compatibility) OpenGL 2.1: the THRASH driver uses the fixed-function pipeline */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 
 static void key_event(SDL_KeyboardEvent *e, bool down) {
@@ -174,7 +180,8 @@ K(CreateWindowExA) {   /* (ex, class, title, style, x, y, w, h, parent, menu, in
     if ((int)w->h <= 0 || (int)w->h > 4096) w->h = 480;
     snprintf(w->title, sizeof w->title, "%s", a[2] ? gstr(a[2]) : "Need for Speed Porsche");
     nwins++;
-    WinReq r = {w}; run_on_main(main_create_window, &r);
+    WinReq r = {w};
+    if (nwins == 1) run_on_main(main_create_window, &r);
     LOG("CreateWindowExA %s '%s' %ux%u style=%#x", cn ?: "?", w->title, w->w, w->h, a[3]);
     uint32_t cs = host_alloc(48);
     wr32(cs, a[11]); wr32(cs + 4, a[10]); wr32(cs + 8, a[9]); wr32(cs + 12, a[8]);
@@ -300,6 +307,7 @@ K(TranslateMessage) { return 0; }   /* WM_CHAR comes from SDL text input */
 K(DispatchMessageA) {
     uint32_t p = a[0];
     Win *w = win_get(rd32(p));
+    TRACE("DispatchMessage hwnd=%#x msg=%#x w=%#x l=%#x", rd32(p), rd32(p + 4), rd32(p + 8), rd32(p + 12));
     return call_wndproc(c, w, rd32(p + 4), rd32(p + 8), rd32(p + 12));
 }
 K(DefWindowProcA) {
@@ -312,30 +320,125 @@ K(PostThreadMessageA) { post(0, a[1], a[2], a[3]); return 1; }
 K(SendNotifyMessageA) { post(a[0], a[1], a[2], a[3]); return 1; }
 K(PostQuitMessage) { post(0, WM_QUIT, a[0], 0); return 0; }
 
-/* wsprintfA(buf, fmt, ...): Windows printf subset, varargs read from the guest stack */
-K(wsprintfA) {
-    char *out = gstr(a[0]); const char *f = gstr(a[1]);
-    int ai = 2, n = 0;
-    while (*f && n < 1023) {
+/* printf-family formatting with varargs read from the guest stack (doubles take two slots) */
+int guest_format(char *out, int cap, const char *f, const uint32_t *args) {
+    int ai = 0, n = 0;
+    while (*f && n < cap - 1) {
         if (*f != '%') { out[n++] = *f++; continue; }
         char spec[32]; int k = 0;
         spec[k++] = *f++;
         while (*f && strchr("-+ #0", *f) && k < 20) spec[k++] = *f++;
+        if (*f == '*') { k += snprintf(spec + k, 12, "%d", (int32_t)args[ai++]); f++; }
         while (*f && isdigit((unsigned char)*f) && k < 24) spec[k++] = *f++;
-        if (*f == '.') { spec[k++] = *f++; while (*f && isdigit((unsigned char)*f) && k < 28) spec[k++] = *f++; }
-        if (*f == 'l' || *f == 'h') f++;
+        if (*f == '.') { spec[k++] = *f++; if (*f == '*') { k += snprintf(spec + k, 12, "%d", (int32_t)args[ai++]); f++; }
+                         while (*f && isdigit((unsigned char)*f) && k < 28) spec[k++] = *f++; }
+        int lng = 0;
+        while (*f == 'l' || *f == 'h' || *f == 'L') { lng += *f == 'l'; f++; }
         char conv = *f ? *f++ : 0;
         char tmp[512];
+        tmp[0] = 0;
         if (conv == '%') { out[n++] = '%'; continue; }
-        if (conv == 's' || conv == 'S') { spec[k++] = 's'; spec[k] = 0; uint32_t p = a[ai++]; snprintf(tmp, sizeof tmp, spec, p ? gstr(p) : "(null)"); }
-        else if (conv == 'c') { spec[k++] = 'c'; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, (int)(a[ai++] & 255)); }
-        else if (conv == 'd' || conv == 'i') { spec[k++] = 'd'; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, (int32_t)a[ai++]); }
-        else if (conv == 'u' || conv == 'x' || conv == 'X') { spec[k++] = conv; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, a[ai++]); }
-        else { tmp[0] = 0; }
-        for (char *t = tmp; *t && n < 1023; t++) out[n++] = *t;
+        if (conv == 's' || conv == 'S') { spec[k++] = 's'; spec[k] = 0; uint32_t p = args[ai++]; snprintf(tmp, sizeof tmp, spec, p ? gstr(p) : "(null)"); }
+        else if (conv == 'c') { spec[k++] = 'c'; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, (int)(args[ai++] & 255)); }
+        else if (conv == 'd' || conv == 'i') { spec[k++] = 'd'; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, (int32_t)args[ai++]); }
+        else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') { spec[k++] = conv; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, args[ai++]); }
+        else if (conv == 'p') { snprintf(tmp, sizeof tmp, "%08X", args[ai++]); }
+        else if (strchr("fFeEgG", conv) && conv) {
+            uint64_t v = args[ai] | (uint64_t)args[ai + 1] << 32; ai += 2;
+            double d; memcpy(&d, &v, 8);
+            spec[k++] = conv; spec[k] = 0; snprintf(tmp, sizeof tmp, spec, d);
+        }
+        (void)lng;
+        for (char *t = tmp; *t && n < cap - 1; t++) out[n++] = *t;
     }
     out[n] = 0;
     return n;
+}
+K(wsprintfA) { return guest_format(gstr(a[0]), 1025, gstr(a[1]), a + 2); }
+
+/* ---- window/display functions used by the OpenGL THRASH driver ---- */
+static int disp_w = 640, disp_h = 480;
+K(SetWindowLongA) {
+    Win *w = win_get(a[0]);
+    if (!w) return 0;
+    uint32_t old;
+    switch ((int32_t)a[1]) {
+    case -4: old = w->wndproc; w->wndproc = a[2]; break;
+    case -16: old = w->style; w->style = a[2]; break;
+    case -20: old = w->exstyle; w->exstyle = a[2]; break;
+    default: old = 0;
+    }
+    return old;
+}
+K(CallWindowProcA) {
+    uint32_t args[4] = {a[1], a[2], a[3], a[4]};
+    return a[0] ? call_guest(c, a[0], 4, args) : 0;
+}
+K(SendMessageA) {
+    Win *w = win_get(a[0]);
+    return call_wndproc(c, w, a[1], a[2], a[3]);
+}
+K(GetClassLongA) { return 0; }
+K(SetClassLongA) { return 0; }
+K(GetWindowPlacement) {
+    Win *w = win_get(a[0]);
+    uint32_t p = a[1];
+    memset(MEM + p + 4, 0, 40);
+    wr32(p + 8, 1);   /* SW_SHOWNORMAL */
+    if (w) { wr32(p + 28, 0); wr32(p + 32, 0); wr32(p + 36, w->w); wr32(p + 40, w->h); }
+    return 1;
+}
+K(SetWindowPlacement) { return 1; }
+K(MonitorFromWindow) { return 0x50001; }
+K(GetMonitorInfoA) {
+    uint32_t p = a[1];
+    wr32(p + 4, 0); wr32(p + 8, 0); wr32(p + 12, disp_w); wr32(p + 16, disp_h);
+    wr32(p + 20, 0); wr32(p + 24, 0); wr32(p + 28, disp_w); wr32(p + 32, disp_h);
+    wr32(p + 36, 1);
+    if (rd32(p) >= 72) strcpy((char *)MEM + p + 40, "\\\\.\\DISPLAY1");
+    return 1;
+}
+K(EnumDisplayDevicesA) {
+    if (a[1] != 0) return 0;
+    uint32_t p = a[2];
+    memset(MEM + p + 4, 0, rd32(p) > 4 ? rd32(p) - 4 : 0);
+    strcpy((char *)MEM + p + 4, "\\\\.\\DISPLAY1");
+    strcpy((char *)MEM + p + 36, "Apple OpenGL");
+    wr32(p + 164, 1 | 4);   /* ATTACHED_TO_DESKTOP | PRIMARY_DEVICE */
+    return 1;
+}
+static const int modes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 960}, {1280, 1024}, {1600, 1200}};
+static void devmode(uint32_t p, int w, int h) {
+    memset(MEM + p, 0, 124);
+    strcpy((char *)MEM + p, "DISPLAY");
+    wr16(p + 36, 124);
+    wr32(p + 40, 0x00040000 | 0x00080000 | 0x00100000 | 0x00400000);
+    wr32(p + 104, 32); wr32(p + 108, w); wr32(p + 112, h); wr32(p + 120, 60);
+}
+K(EnumDisplaySettingsA) {
+    if (a[1] == 0xffffffffu || a[1] == 0xfffffffeu) { devmode(a[2], disp_w, disp_h); return 1; }
+    if (a[1] >= sizeof modes / sizeof *modes) return 0;
+    devmode(a[2], modes[a[1]][0], modes[a[1]][1]);
+    return 1;
+}
+static uint32_t change_mode(uint32_t dm) {
+    if (dm && (rd32(dm + 40) & 0x00180000)) {
+        disp_w = rd32(dm + 108); disp_h = rd32(dm + 112);
+        TRACE("display mode %dx%d", disp_w, disp_h);
+        if (nwins && (wins[0].w != (uint32_t)disp_w || wins[0].h != (uint32_t)disp_h)) {
+            wins[0].w = disp_w; wins[0].h = disp_h;
+            WinReq r = {&wins[0]}; run_on_main(main_resize_window, &r);
+        }
+    }
+    return 0;   /* DISP_CHANGE_SUCCESSFUL */
+}
+K(ChangeDisplaySettingsA) { return change_mode(a[0]); }
+K(ChangeDisplaySettingsExA) { return change_mode(a[1]); }
+K(GetDC) { return 0x20000 + (a[0] & 0xffff); }
+K(GetWindowThreadProcessId) {
+    Win *w = win_get(a[0]);
+    if (a[1]) wr32(a[1], 0x42);
+    return w ? w->tid : 0;
 }
 
 #define S(n, k) {"user32", #n, n, k, false}
@@ -351,6 +454,10 @@ static const Import T[] = {
     S(GetMessageA, 4), S(TranslateMessage, 1), S(DispatchMessageA, 1), S(DefWindowProcA, 4), S(PostMessageA, 4),
     S(PostThreadMessageA, 4), S(SendNotifyMessageA, 4), S(PostQuitMessage, 1),
     {"user32", "wsprintfA", wsprintfA, 2, true},
+    S(SetWindowLongA, 3), S(CallWindowProcA, 5), S(SendMessageA, 4), S(GetClassLongA, 2), S(SetClassLongA, 3),
+    S(GetWindowPlacement, 2), S(SetWindowPlacement, 2), S(MonitorFromWindow, 2), S(GetMonitorInfoA, 2),
+    S(EnumDisplayDevicesA, 4), S(EnumDisplaySettingsA, 3), S(ChangeDisplaySettingsA, 2),
+    S(ChangeDisplaySettingsExA, 5), S(GetDC, 1), S(GetWindowThreadProcessId, 2),
 };
 void user32_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
 

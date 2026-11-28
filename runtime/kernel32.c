@@ -333,7 +333,80 @@ K(GetEnvironmentStrings) { return env_a; }
 K(GetEnvironmentStringsW) { return env_w; }
 K(FreeEnvironmentStringsA) { return 1; }
 K(FreeEnvironmentStringsW) { return 1; }
-K(SetEnvironmentVariableA) { return 1; }
+static struct { char name[64], *val; } envs[64];
+static pthread_mutex_t env_lock = PTHREAD_MUTEX_INITIALIZER;
+K(SetEnvironmentVariableA) {
+    const char *n = gstr(a[0]), *v = gstr(a[1]);
+    pthread_mutex_lock(&env_lock);
+    int i, f = -1;
+    for (i = 0; i < 64; i++) { if (envs[i].val && !strcasecmp(envs[i].name, n)) break; if (!envs[i].val && f < 0) f = i; }
+    if (i == 64) i = f;
+    if (i >= 0) {
+        free(envs[i].val); envs[i].val = NULL;
+        if (v) { snprintf(envs[i].name, 64, "%s", n); envs[i].val = strdup(v); }
+    }
+    pthread_mutex_unlock(&env_lock);
+    return 1;
+}
+K(GetEnvironmentVariableA) {
+    const char *n = gstr(a[0]);
+    uint32_t r = 0;
+    pthread_mutex_lock(&env_lock);
+    for (int i = 0; i < 64; i++)
+        if (envs[i].val && !strcasecmp(envs[i].name, n)) {
+            uint32_t l = strlen(envs[i].val);
+            if (l + 1 > a[2]) r = l + 1;
+            else { memcpy(MEM + a[1], envs[i].val, l + 1); r = l; }
+            break;
+        }
+    pthread_mutex_unlock(&env_lock);
+    if (!r && !a[2]) set_last_error(203);
+    if (!r) set_last_error(203);
+    return r;
+}
+/* GetPrivateProfileStringA(section, key, default, out, size, file) */
+K(GetPrivateProfileStringA) {
+    const char *sec = gstr(a[0]), *key = gstr(a[1]), *def = gstr(a[2]) ?: "";
+    char *out = gstr(a[3]); uint32_t size = a[4];
+    char p[2048]; host_path(gstr(a[5]), p, sizeof p);
+    FILE *f = fopen(p, "r");
+    char line[1024], cur[256] = "";
+    uint32_t n = 0;
+    bool found = false;
+    if (f && sec && key) {
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            char *s = line; while (*s == ' ' || *s == '\t') s++;
+            if (*s == '[') { char *e = strchr(s, ']'); if (e) *e = 0; snprintf(cur, sizeof cur, "%s", s + 1); continue; }
+            if (strcasecmp(cur, sec)) continue;
+            char *eq = strchr(s, '=');
+            if (!eq) continue;
+            *eq = 0;
+            char *k = s, *ke = eq; while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
+            if (strcasecmp(k, key)) continue;
+            char *v = eq + 1; while (*v == ' ' || *v == '\t') v++;
+            n = snprintf(out, size, "%s", v); if (n >= size) n = size - 1;
+            found = true;
+            break;
+        }
+    } else if (f && sec && !key) {   /* all keys of the section, NUL separated */
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] == '[') { char *e = strchr(line, ']'); if (e) *e = 0; snprintf(cur, sizeof cur, "%s", line + 1); continue; }
+            char *eq = strchr(line, '=');
+            if (strcasecmp(cur, sec) || !eq) continue;
+            *eq = 0;
+            uint32_t l = strlen(line);
+            if (n + l + 2 > size) break;
+            memcpy(out + n, line, l + 1); n += l + 1;
+        }
+        out[n] = 0; found = true;
+    }
+    if (f) fclose(f);
+    if (!found) { n = snprintf(out, size, "%s", def); if (n >= size) n = size - 1; }
+    return n;
+}
+K(EnumResourceNamesA) { set_last_error(1813); return 0; }
 K(SetEnvironmentVariableW) { return 1; }
 K(SetHandleCount) { return a[0]; }
 K(SetStdHandle) { return 1; }
@@ -447,57 +520,73 @@ K(CompareStringW) {
     return cmp_res(n1 - n2);
 }
 
-/* ---------------- modules ---------------- */
-typedef struct Mod { const char *name; uint32_t base; } Mod;
-static Mod mods[32] = {{"porsche.exe", IMAGE_BASE}};
+/* ---------------- modules ----------------
+   Recompiled PE modules (the game, the OpenGL THRASH driver) are real images in guest memory;
+   system DLLs are virtual: their functions are host thunks. */
+typedef struct Mod { char *name; uint32_t base; bool pe; char *guest_path; } Mod;
+static Mod mods[32] = {{"porsche.exe", IMAGE_BASE, true, GUEST_ROOT "\\Porsche.exe"}};
 static int nmods = 1;
+static pthread_mutex_t mod_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *base_name(const char *p) {
     const char *b = p;
     for (const char *q = p; *q; q++) if (*q == '\\' || *q == '/') b = q + 1;
     return b;
 }
-static uint32_t module_for(const char *path, bool load) {
+#define GL_DRIVER_DIR "Drivers\\opengl1_back"
+#define GL_DRIVER "opengl1z.dll"
+static uint32_t module_for(CPU *c, const char *path, bool load) {
     if (!path) return IMAGE_BASE;
     char nm[128]; snprintf(nm, sizeof nm, "%s", base_name(path));
     for (char *q = nm; *q; q++) *q = tolower(*q);
     if (!strchr(nm, '.')) strcat(nm, ".dll");
-    for (int i = 0; i < nmods; i++) if (!strcmp(mods[i].name, nm)) return mods[i].base;
-    if (!load) return 0;
-    static const char *known[] = {"kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "winmm.dll", "ddraw.dll",
-                                  "dsound.dll", "dinput.dll", "wsock32.dll", "version.dll", "shell32.dll", "mrbupd.dll"};
     size_t l = strlen(nm);
-    bool ok = l > 5 && !strcmp(nm + l - 5, "z.dll");   /* THRASH driver */
+    /* every THRASH driver the game asks for (Drivers/<x>/<y>z.dll) is the recompiled OpenGL driver */
+    if (l > 5 && !strcmp(nm + l - 5, "z.dll")) strcpy(nm, GL_DRIVER);
+    pthread_mutex_lock(&mod_lock);
+    for (int i = 0; i < nmods; i++) if (!strcmp(mods[i].name, nm)) { pthread_mutex_unlock(&mod_lock); return mods[i].base; }
+    if (!load) { pthread_mutex_unlock(&mod_lock); return 0; }
+    static const char *known[] = {"kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "winmm.dll", "ddraw.dll",
+                                  "dsound.dll", "dinput.dll", "wsock32.dll", "version.dll", "shell32.dll", "mrbupd.dll",
+                                  "opengl32.dll", "msvcrt.dll"};
+    bool ok = !strcmp(nm, GL_DRIVER);
     for (unsigned i = 0; i < sizeof known / sizeof *known; i++) ok |= !strcmp(nm, known[i]);
-    if (!ok) { TRACE("LoadLibrary %s: not available", path); set_last_error(126); return 0; }
-    /* THRASH renderer drivers (Drivers/<name>/<x>z.dll) all map to our Metal driver */
+    if (!ok) { pthread_mutex_unlock(&mod_lock); TRACE("LoadLibrary %s: not available", path); set_last_error(126); return 0; }
     if (nmods == 32) fatal("too many modules");
-    mods[nmods] = (Mod){strdup(nm), 0x70000000u + 0x10000u * nmods};
-    TRACE("LoadLibrary %s -> %#x", path, mods[nmods].base);
-    return mods[nmods++].base;
-}
-static const char *module_name(uint32_t h) {
-    for (int i = 0; i < nmods; i++) if (mods[i].base == h) {
-        size_t l = strlen(mods[i].name);
-        return l > 5 && !strcmp(mods[i].name + l - 5, "z.dll") ? "thrash" : mods[i].name;
+    Mod *m = &mods[nmods];
+    m->name = strdup(nm);
+    if (!strcmp(nm, GL_DRIVER)) {
+        char hp[2048]; host_path(GL_DRIVER_DIR "\\" GL_DRIVER, hp, sizeof hp);
+        m->base = load_pe(hp); m->pe = true; m->guest_path = GUEST_ROOT "\\" GL_DRIVER_DIR "\\" GL_DRIVER;
+        nmods++;
+        pthread_mutex_unlock(&mod_lock);
+        pe_attach(c, m->base);
+        return m->base;
     }
+    m->base = 0x70000000u + 0x10000u * nmods; m->pe = false;
+    TRACE("LoadLibrary %s -> %#x", path, m->base);
+    nmods++;
+    pthread_mutex_unlock(&mod_lock);
+    return m->base;
+}
+static Mod *module_of(uint32_t h) {
+    for (int i = 0; i < nmods; i++) if (mods[i].base == h) return &mods[i];
     return NULL;
 }
-K(GetModuleHandleA) { uint32_t h = module_for(gstr(a[0]), true); return h; }
-K(LoadLibraryA) { return module_for(gstr(a[0]), true); }
+K(GetModuleHandleA) { return module_for(c, gstr(a[0]), true); }
+K(LoadLibraryA) { return module_for(c, gstr(a[0]), true); }
 K(FreeLibrary) { return 1; }
 K(GetProcAddress) {
-    const char *m = module_name(a[0]);
+    Mod *m = module_of(a[0]);
     char nm[32];
     const char *fn = a[1] < 0x10000 ? (snprintf(nm, sizeof nm, "#%u", a[1]), nm) : gstr(a[1]);
     if (!m) { set_last_error(E_INVALID_HANDLE); return 0; }
-    char dll[128]; snprintf(dll, sizeof dll, "%s", m);
-    char *dot = strrchr(dll, '.'); if (dot && strcmp(dll, "thrash")) *dot = 0;
-    uint32_t t = thunk_for(dll, fn);
-    if (!t) { LOG("GetProcAddress(%s, %s): not implemented", dll, fn); set_last_error(127); }
+    uint32_t t = m->pe ? pe_export(m->base, fn) : thunk_for(m->name, fn);
+    if (!t) { LOG("GetProcAddress(%s, %s): not implemented", m->name, fn); set_last_error(127); }
     return t;
 }
 K(GetModuleFileNameA) {
-    const char *p = GUEST_ROOT "\\Porsche.exe";
+    Mod *m = module_of(a[0] ? a[0] : IMAGE_BASE);
+    const char *p = m && m->pe ? m->guest_path : GUEST_ROOT "\\Porsche.exe";
     uint32_t n = strlen(p);
     if (n >= a[2]) n = a[2] - 1;
     memcpy(MEM + a[1], p, n); MEM[a[1] + n] = 0;
@@ -728,7 +817,7 @@ static const Import T[] = {
     S(VirtualFree, 3), S(VirtualProtect, 4), S(IsBadCodePtr, 1), S(LocalFree, 1), S(GlobalMemoryStatus, 1),
     S(GetSystemInfo, 1), S(GetVersion, 0), S(GetVersionExA, 1), S(GetCommandLineA, 0), S(GetStartupInfoA, 1),
     S(GetEnvironmentStrings, 0), S(GetEnvironmentStringsW, 0), S(FreeEnvironmentStringsA, 1),
-    S(FreeEnvironmentStringsW, 1), S(SetEnvironmentVariableA, 2), S(SetEnvironmentVariableW, 2),
+    S(FreeEnvironmentStringsW, 1), S(SetEnvironmentVariableA, 2), S(GetEnvironmentVariableA, 3), S(GetPrivateProfileStringA, 6), S(EnumResourceNamesA, 4), S(SetEnvironmentVariableW, 2),
     S(SetHandleCount, 1), S(SetStdHandle, 2), S(GetStdHandle, 1), S(GetLastError, 0), S(SetLastError, 1),
     S(SetUnhandledExceptionFilter, 1), S(UnhandledExceptionFilter, 1), S(DisableThreadLibraryCalls, 1),
     S(DebugBreak, 0), S(OutputDebugStringA, 1), S(RaiseException, 4), S(RtlUnwind, 4), S(FormatMessageA, 7),

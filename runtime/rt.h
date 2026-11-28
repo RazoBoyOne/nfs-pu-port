@@ -7,7 +7,7 @@
 
 /* ---- guest address space layout ---- */
 #define IMAGE_BASE   0x00400000u
-#define HEAP_LO      0x10000000u   /* HeapAlloc / malloc arena */
+#define HEAP_LO      0x20000000u   /* HeapAlloc / malloc arena (DLLs load at 0x10000000) */
 #define HEAP_HI      0x50000000u
 #define VALLOC_LO    0x50000000u   /* VirtualAlloc, thread stacks, file mappings */
 #define VALLOC_HI    0x7f000000u
@@ -75,6 +75,11 @@ extern int rt_trace;
 #define LOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
 #define TRACE(...) do { if (rt_trace) LOG(__VA_ARGS__); } while (0)
 __attribute__((noreturn)) void fatal(const char *fmt, ...);
+
+/* PE images (the game and recompiled DLLs) */
+uint32_t load_pe(const char *host_file);            /* maps at its preferred base, resolves imports */
+uint32_t pe_export(uint32_t base, const char *name); /* name or "#ordinal"; 0 if missing */
+void pe_attach(CPU *c, uint32_t base);               /* DllMain(DLL_PROCESS_ATTACH) */
 
 /* threads */
 extern __thread CPU *tls_cpu;

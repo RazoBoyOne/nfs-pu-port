@@ -131,6 +131,46 @@ K(ws_inet_ntoa) {
     return ntoa_buf;
 }
 
+/* ---- GDI32 pixel formats for the GL driver: one 32-bit RGBA, 24-bit depth, 8-bit stencil format ---- */
+K(ChoosePixelFormat) { return 1; }
+K(SetPixelFormat) { return 1; }
+K(GetPixelFormat) { return 1; }
+K(DescribePixelFormat) {   /* (hdc, index, size, pfd) */
+    if (a[3]) {
+        uint32_t p = a[3];
+        memset(MEM + p, 0, 40);
+        wr16(p, 40); wr16(p + 2, 1);
+        wr32(p + 4, 0x4 | 0x20 | 0x1);   /* DRAW_TO_WINDOW | SUPPORT_OPENGL | DOUBLEBUFFER */
+        MEM[p + 8] = 0; MEM[p + 9] = 32;  /* RGBA, 32 bits */
+        MEM[p + 10] = 8; MEM[p + 11] = 16; MEM[p + 12] = 8; MEM[p + 13] = 8; MEM[p + 14] = 8; MEM[p + 15] = 0;
+        MEM[p + 16] = 8; MEM[p + 17] = 24;
+        MEM[p + 23] = 24; MEM[p + 24] = 8;
+    }
+    return 1;
+}
+static uint16_t gamma_ramp[3 * 256];
+K(GetDeviceGammaRamp) {
+    if (!gamma_ramp[255]) for (int i = 0; i < 256; i++) gamma_ramp[i] = gamma_ramp[256 + i] = gamma_ramp[512 + i] = i * 257;
+    memcpy(MEM + a[1], gamma_ramp, sizeof gamma_ramp);
+    return 1;
+}
+K(SetDeviceGammaRamp) { memcpy(gamma_ramp, MEM + a[1], sizeof gamma_ramp); return 1; }
+
+/* ---- MSVCRT (cdecl) for the GL driver ---- */
+int guest_format(char *out, int cap, const char *f, const uint32_t *args);
+static inline double arg_d(const uint32_t *a) { uint64_t v = a[0] | (uint64_t)a[1] << 32; double d; memcpy(&d, &v, 8); return d; }
+K(crt_malloc) { return gheap_alloc(a[0] ? a[0] : 1, false); }
+K(crt_free) { gheap_free(a[0]); return 0; }
+K(crt_atoi) { return (uint32_t)atoi(gstr(a[0])); }
+K(crt_ceil) { fpush(c, ceil(arg_d(a))); return 0; }      /* result in ST(0) */
+K(crt_floor) { fpush(c, floor(arg_d(a))); return 0; }
+K(crt_CIpow) { double y = ST(0); fpop(c); double x = ST(0); ST(0) = pow(x, y); return 0; }   /* _CIpow: args on the x87 stack */
+K(crt_memcpy) { memmove(MEM + a[0], MEM + a[1], a[2]); return a[0]; }
+K(crt_memset) { memset(MEM + a[0], a[1], a[2]); return a[0]; }
+K(crt_sprintf) { return guest_format(gstr(a[0]), 4096, gstr(a[1]), a + 2); }
+K(crt_strrchr) { char *r = strrchr(gstr(a[0]), (int)(a[1] & 255)); return r ? (uint32_t)((uint8_t *)r - MEM) : 0; }
+K(crt_strstr) { char *r = strstr(gstr(a[0]), gstr(a[1])); return r ? (uint32_t)((uint8_t *)r - MEM) : 0; }
+
 /* ---- EA online updater: never available ---- */
 K(mrb_zero) { return 0; }
 
@@ -151,8 +191,16 @@ static const Import T[] = {
     {"wsock32", "#19", sock_fail, 4}, {"wsock32", "#20", sock_fail, 6}, {"wsock32", "#21", sock_fail, 5},
     {"wsock32", "#22", sock_fail, 2}, {"wsock32", "#52", sock_zero, 1}, {"wsock32", "#57", ws_gethostname, 2},
     {"wsock32", "#151", sock_zero, 2},
+    S("gdi32", ChoosePixelFormat, 2), S("gdi32", SetPixelFormat, 3), S("gdi32", GetPixelFormat, 1),
+    S("gdi32", DescribePixelFormat, 4), S("gdi32", GetDeviceGammaRamp, 2), S("gdi32", SetDeviceGammaRamp, 2),
+    {"msvcrt", "malloc", crt_malloc, 1, true}, {"msvcrt", "free", crt_free, 1, true}, {"msvcrt", "atoi", crt_atoi, 1, true},
+    {"msvcrt", "ceil", crt_ceil, 2, true}, {"msvcrt", "floor", crt_floor, 2, true}, {"msvcrt", "_CIpow", crt_CIpow, 0, true},
+    {"msvcrt", "memcpy", crt_memcpy, 3, true}, {"msvcrt", "memset", crt_memset, 3, true},
+    {"msvcrt", "sprintf", crt_sprintf, 2, true}, {"msvcrt", "strrchr", crt_strrchr, 2, true},
+    {"msvcrt", "strstr", crt_strstr, 2, true},
     {"mrbupd", "mrbInitUpdate", mrb_zero, 0, true}, {"mrbupd", "mrbIsRepairNeeded", mrb_zero, 0, true},
     {"mrbupd", "mrbIsUpdateAvailable", mrb_zero, 0, true}, {"mrbupd", "mrbIsPrepareNeeded", mrb_zero, 0, true},
     {"mrbupd", "mrbTermUpdate", mrb_zero, 0, true},
 };
-void misc_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
+void gl_init(void);
+void misc_init(void) { register_imports(T, sizeof T / sizeof T[0]); gl_init(); }
