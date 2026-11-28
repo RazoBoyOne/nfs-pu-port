@@ -568,6 +568,20 @@ static uint32_t module_for(CPU *c, const char *path, bool load) {
     pthread_mutex_unlock(&mod_lock);
     return m->base;
 }
+/* The OpenGL driver's lockwindow mallocs a lock record {pixels, ...} and a frame-sized pixel buffer
+   on every call and unlockwindow never frees them (the driver keeps no reference): ~600 KB per movie
+   frame. Free both after the real unlockwindow returns. */
+static uint32_t gl_unlock_real;
+static uint32_t unlock_fix(CPU *c, const uint32_t *a) {
+    uint32_t lock = a[0];
+    uint32_t r = call_guest(c, gl_unlock_real, 1, &lock);
+    if (lock && rd32(lock - 16 + 4) == 0x48ea9001u) {   /* allocated by our heap (driver malloc) */
+        uint32_t px = rd32(lock);
+        if (px && rd32(px - 16 + 4) == 0x48ea9001u) gheap_free(px);
+        gheap_free(lock);
+    }
+    return r;
+}
 static Mod *module_of(uint32_t h) {
     for (int i = 0; i < nmods; i++) if (mods[i].base == h) return &mods[i];
     return NULL;
@@ -581,6 +595,10 @@ K(GetProcAddress) {
     const char *fn = a[1] < 0x10000 ? (snprintf(nm, sizeof nm, "#%u", a[1]), nm) : gstr(a[1]);
     if (!m) { set_last_error(E_INVALID_HANDLE); return 0; }
     uint32_t t = m->pe ? pe_export(m->base, fn) : thunk_for(m->name, fn);
+    if (t && m->pe && !strcmp(m->name, GL_DRIVER) && !strcmp(fn, "_THRASH_unlockwindow@4")) {
+        gl_unlock_real = t;
+        t = thunk_new("thrash", "unlockwindow (leak fix)", unlock_fix, 1, false);
+    }
     if (!t) { LOG("GetProcAddress(%s, %s): not implemented", m->name, fn); set_last_error(127); }
     return t;
 }
@@ -777,9 +795,19 @@ K(CreateFileMappingA) {
     const char *n = gstr(a[5]);
     for (int i = 0; i < 64; i++)
         if (maps[i] && n && !strcasecmp(maps[i]->name, n)) { set_last_error(E_ALREADY_EXISTS); return handle_new(H_MAPPING, maps[i]); }
-    if (a[0] != INVALID) fatal("file-backed CreateFileMapping not supported");
     Map *m = calloc(1, sizeof *m);
-    m->size = a[4]; m->addr = gvalloc(0, a[4]);
+    if (a[0] != INVALID) {
+        /* file-backed: a private snapshot of the file (writes through the view are not persisted) */
+        F *f = fobj(a[0]);
+        struct stat st;
+        if (!f || fstat(f->fd, &st)) { free(m); set_last_error(E_INVALID_HANDLE); return 0; }
+        m->size = a[4] ? a[4] : (uint32_t)st.st_size;
+        m->addr = gvalloc(0, m->size ? m->size : 1);
+        pread(f->fd, MEM + m->addr, m->size < st.st_size ? m->size : st.st_size, 0);
+        if (a[2] & 0x44) TRACE("CreateFileMapping: writable file mapping is not written back");
+    } else {
+        m->size = a[4]; m->addr = gvalloc(0, a[4]);
+    }
     if (n) snprintf(m->name, sizeof m->name, "%s", n);
     for (int i = 0; i < 64; i++) if (!maps[i]) { maps[i] = m; break; }
     set_last_error(0);
@@ -797,7 +825,7 @@ K(MapViewOfFile) {
     if (!x || x->kind != H_MAPPING) { set_last_error(E_INVALID_HANDLE); return 0; }
     return ((Map *)x->p)->addr + a[2];
 }
-K(UnmapViewOfFile) { return 1; }
+K(UnmapViewOfFile) { return 1; }   /* views stay mapped; the memory is reused when the mapping is closed */
 
 /* ---------------- serial ports (wheels on COM ports): none ---------------- */
 K(CommFail) { set_last_error(E_INVALID_HANDLE); return 0; }

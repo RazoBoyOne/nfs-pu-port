@@ -190,7 +190,20 @@ uint32_t gheap_alloc(uint32_t size, bool zero) {
     if (!p) {
         p = heap_top + HDR;
         heap_top = p + need;
-        if (heap_top > HEAP_HI) fatal("guest heap exhausted");
+        if (heap_top > HEAP_HI) {
+            /* report what is live, by requested size, to find the leak */
+            uint32_t sizes[64] = {0}, counts[64] = {0}, freeb = 0;
+            for (uint32_t q = HEAP_LO + HDR; q < p; q += rd32(q - HDR) + HDR) {
+                if (rd32(q - HDR + 4) != HMAGIC) { freeb += rd32(q - HDR); continue; }
+                uint32_t sz = rd32(q - HDR + 8);
+                for (int i = 0; i < 64; i++)
+                    if (!counts[i] || sizes[i] == sz) { sizes[i] = sz; counts[i]++; break; }
+            }
+            LOG("heap: free blocks total %u bytes; live allocations (size x count):", freeb);
+            for (int i = 0; i < 64 && counts[i]; i++)
+                if ((uint64_t)sizes[i] * counts[i] > 1000000) LOG("  %#x x %u", sizes[i], counts[i]);
+            fatal("guest heap exhausted");
+        }
         wr32(p - HDR, need);
     }
     wr32(p - HDR + 4, HMAGIC);
