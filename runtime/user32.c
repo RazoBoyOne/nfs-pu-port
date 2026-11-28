@@ -76,6 +76,11 @@ typedef struct WinReq { Win *w; } WinReq;
 static void main_create_window(void *p) {
     Win *w = ((WinReq *)p)->w;
     int sw = w->w * 2, sh = w->h * 2;
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    if (dm && (sw > dm->w * 9 / 10 || sh > dm->h * 9 / 10)) {
+        double k = fmin(dm->w * 0.9 / sw, dm->h * 0.9 / sh);
+        sw = (int)(sw * k); sh = (int)(sh * k);
+    }
     w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
     if (!w->sdl) fatal("SDL_CreateWindow: %s", SDL_GetError());
 }
@@ -299,9 +304,8 @@ K(SetWindowPos) {   /* (hwnd, after, x, y, w, h, flags) */
     Win *w = win_get(a[0]);
     if (!w) return 0;
     if (!(a[6] & 1) && (int)a[4] > 0 && (int)a[5] > 0 && (a[4] != w->w || a[5] != w->h)) {   /* !SWP_NOSIZE */
-        w->w = a[4]; w->h = a[5];
-        WinReq r = {w}; run_on_main(main_resize_window, &r);
-        TRACE("SetWindowPos %ux%u", w->w, w->h);
+        w->w = a[4]; w->h = a[5];   /* not applied to the Mac window: it is user-sized, the image scales */
+        LOG("SetWindowPos %ux%u", w->w, w->h);
     }
     if (a[6] & 0x40) { WinReq r = {w}; run_on_main(main_show, &r); w->style |= 0x10000000; }   /* SWP_SHOWWINDOW */
     return 1;
@@ -515,11 +519,9 @@ K(EnumDisplaySettingsA) {
 static uint32_t change_mode(uint32_t dm) {
     if (dm && (rd32(dm + 40) & 0x00180000)) {
         disp_w = rd32(dm + 108); disp_h = rd32(dm + 112);
-        TRACE("display mode %dx%d", disp_w, disp_h);
-        if (nwins && (wins[0].w != (uint32_t)disp_w || wins[0].h != (uint32_t)disp_h)) {
-            wins[0].w = disp_w; wins[0].h = disp_h;
-            WinReq r = {&wins[0]}; run_on_main(main_resize_window, &r);
-        }
+        LOG("display mode %dx%d", disp_w, disp_h);
+        /* the Mac window keeps its own size (the image is scaled into it); only the game's idea changes */
+        if (nwins) { wins[0].w = disp_w; wins[0].h = disp_h; }
     }
     return 0;   /* DISP_CHANGE_SUCCESSFUL */
 }

@@ -248,11 +248,22 @@ G(glVertex3f, 3, glVertex3f(F(a[0]), F(a[1]), F(a[2])))
 G(glBegin, 1, glBegin(a[0]))
 G(glEnd, 0, glEnd())
 G(glScissor, 4, glScissor(a[0], a[1], a[2], a[3]))
-G(glViewport, 4, glViewport(a[0], a[1], a[2], a[3]))
+K(xglViewport) {
+    static __thread uint32_t last[4];
+    if (memcmp(last, a, 16)) { memcpy(last, a, 16); LOG("glViewport %d %d %d %d (target %dx%d)", a[0], a[1], a[2], a[3], fbo_w, fbo_h); }
+    glViewport(a[0], a[1], a[2], a[3]);
+    return 0;
+}
 G(glHint, 2, glHint(a[0], a[1]))
 G(glMatrixMode, 1, glMatrixMode(a[0]))
 G(glLoadIdentity, 0, glLoadIdentity())
-G(glOrtho, 12, glOrtho(D(a), D(a + 2), D(a + 4), D(a + 6), D(a + 8), D(a + 10)))
+K(xglOrtho) {
+    static __thread double last[6];
+    double v[6] = {D(a), D(a + 2), D(a + 4), D(a + 6), D(a + 8), D(a + 10)};
+    if (memcmp(last, v, sizeof v)) { memcpy(last, v, sizeof v); LOG("glOrtho %g %g %g %g %g %g", v[0], v[1], v[2], v[3], v[4], v[5]); }
+    glOrtho(v[0], v[1], v[2], v[3], v[4], v[5]);
+    return 0;
+}
 G(glScalef, 3, glScalef(F(a[0]), F(a[1]), F(a[2])))
 G(glClearDepth, 2, glClearDepth(D(a)))
 G(glDepthRange, 4, glDepthRange(D(a), D(a + 2)))
