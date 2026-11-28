@@ -15,7 +15,7 @@
 #include <sys/sysctl.h>
 #include <math.h>
 
-extern volatile float stat_cpu, stat_gpu, stat_ram_mb;
+extern volatile float stat_cpu, stat_gpu, stat_ram_mb, stat_game_w, stat_sys_w;
 SDL_Window *main_sdl_window(void);
 
 /* ---------------- text ---------------- */
@@ -152,26 +152,29 @@ void hud_render(int ww, int wh, const float *hist, int n, int pos, int cap, floa
     for (int i = 0; i < n; i++) { float v = hist[(pos - n + i + cap) % cap]; if (v < minv) minv = v; if (v > maxv) maxv = v; }
     if (!n) minv = 0;
     float fps = avg_ms > 0 ? 1000.0f / avg_ms : 0;
-    char v[12][64];
+    char v[13][64];
     /* system, resolutions, load, then the frame numbers right above the graph */
-    const char *lab[12] = {"Device", "OS", "Display", "Pipeline", "Game", "Render", "CPU", "GPU", "Memory", "FPS", "Frame", "Min/Max"};
+    const char *lab[13] = {"Device", "OS", "Display", "Pipeline", "Game", "Render", "CPU", "GPU", "RAM", "Power", "FPS", "Frame", "Min/Max"};
     snprintf(v[0], 64, "%s", chip); snprintf(v[1], 64, "%s", os); snprintf(v[2], 64, "%s  %s", gpu, refresh);
     snprintf(v[3], 64, "%s", pipeline); snprintf(v[4], 64, "%d x %d", game_w, game_h); snprintf(v[5], 64, "%d x %d", fbo_w, fbo_h);
     snprintf(v[6], 64, "%.0f %%", stat_cpu < 0 ? 0 : stat_cpu); snprintf(v[7], 64, "%.0f %%", stat_gpu < 0 ? 0 : stat_gpu);
     snprintf(v[8], 64, "%.0f MB", stat_ram_mb < 0 ? 0 : stat_ram_mb);
-    snprintf(v[9], 64, "%.0f", fps); snprintf(v[10], 64, "%.2f ms", avg_ms); snprintf(v[11], 64, "%.1f / %.1f ms", minv, maxv);
+    /* power: the game's own CPU energy, and the whole Mac (SMC sensor, or battery drain) */
+    if (stat_sys_w >= 0) snprintf(v[9], 64, "game %.1f W  Mac %.1f W", stat_game_w < 0 ? 0 : stat_game_w, stat_sys_w);
+    else snprintf(v[9], 64, "game %.1f W", stat_game_w < 0 ? 0 : stat_game_w);
+    snprintf(v[10], 64, "%.0f", fps); snprintf(v[11], 64, "%.2f ms", avg_ms); snprintf(v[12], 64, "%.1f / %.1f ms", minv, maxv);
     float gh = 34 * s;
-    float H = pad * 2 + row * 12 + 8 * s + gh + 4 * s;
+    float H = pad * 2 + row * 13 + 8 * s + gh + 4 * s;
     rounded(X, Y, W, H, 8 * s, 0.0f, 0.0f, 0.0f, 0.62f);
     float y = Y + pad;
-    for (int i = 0; i < 12; i++) {
-        bool hot = i == 9;
+    for (int i = 0; i < 13; i++) {
+        bool hot = i == 10;
         text(X + pad, y, lab[i], fs, false, 0.62f, 0.64f, 0.68f, 1);
         float r = 1, g = 1, b = 1;
-        if (i == 9) { if (fps >= 110) { r = 0.4f; g = 0.95f; b = 0.55f; } else if (fps >= 55) { r = 1; g = 0.85f; b = 0.3f; } else { r = 1; g = 0.4f; b = 0.35f; } }
+        if (i == 10) { if (fps >= 110) { r = 0.4f; g = 0.95f; b = 0.55f; } else if (fps >= 55) { r = 1; g = 0.85f; b = 0.3f; } else { r = 1; g = 0.4f; b = 0.35f; } }
         text(X + W - pad - text_w(v[i], fs, hot), y, v[i], fs, hot, r, g, b, 1);
         y += row;
-        if (i == 3 || i == 5 || i == 8) {   /* thin separators between groups */
+        if (i == 3 || i == 5 || i == 9) {   /* thin separators between groups */
             rect(X + pad, y + 1 * s, W - 2 * pad, 1 * s, 1, 1, 1, 0.08f);
         }
     }

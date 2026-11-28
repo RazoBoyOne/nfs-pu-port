@@ -144,8 +144,8 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     hud_render(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
                drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL");
 }
-extern volatile float stat_cpu, stat_gpu;
-static void LOG_FPS(double f) { static int on = -1; if (on < 0) on = getenv("NFS_FPS") != NULL; if (on) LOG("fps %.1f cpu %.0f%% gpu %.0f%%", f, stat_cpu, stat_gpu); }
+extern volatile float stat_cpu, stat_gpu, stat_game_w, stat_sys_w;
+static void LOG_FPS(double f) { static int on = -1; if (on < 0) on = getenv("NFS_FPS") != NULL; if (on) LOG("fps %.1f cpu %.0f%% gpu %.0f%% game %.1f W mac %.1f W", f, stat_cpu, stat_gpu, stat_game_w, stat_sys_w); }
 static void texstat_dump(void);
 static void present(void) {
     save_frame();

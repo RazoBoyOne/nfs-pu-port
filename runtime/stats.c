@@ -10,8 +10,53 @@
 #include <mach/mach.h>
 #include <IOKit/IOKitLib.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <libproc.h>
+#include <string.h>
 
 volatile float stat_cpu = -1, stat_gpu = -1, stat_ram_mb = -1;
+volatile float stat_game_w = -1, stat_sys_w = -1;   /* the game's CPU power; the whole Mac (SMC, or battery drain) */
+
+/* SMC (AppleSMC user client, readable without root): "PSTR" = total system power, float watts */
+typedef struct { char major, minor, build, reserved; uint16_t release; } SMCVers;
+typedef struct { uint16_t version, length; uint32_t cpu, gpu, mem; } SMCPLimit;
+typedef struct { uint32_t size, type; char attr; } SMCKeyInfo;
+typedef struct { uint32_t key; SMCVers vers; SMCPLimit plimit; SMCKeyInfo info; char result, status, cmd; uint32_t data32; uint8_t bytes[32]; } SMCData;
+static io_connect_t smc;
+static bool smc_read(const char *k, float *out) {
+    if (!smc) {
+        io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
+        if (!s) return false;
+        kern_return_t r = IOServiceOpen(s, mach_task_self(), 0, &smc);
+        IOObjectRelease(s);
+        if (r != KERN_SUCCESS) { smc = 0; return false; }
+    }
+    SMCData in = {0}, o = {0}; size_t n = sizeof o;
+    in.key = (uint32_t)k[0] << 24 | (uint32_t)k[1] << 16 | (uint32_t)k[2] << 8 | (uint32_t)k[3];
+    in.cmd = 9;   /* key info */
+    if (IOConnectCallStructMethod(smc, 2, &in, sizeof in, &o, &n) != KERN_SUCCESS || o.result) return false;
+    in.info.size = o.info.size; in.cmd = 5;   /* read bytes */
+    uint32_t type = o.info.type;
+    memset(&o, 0, sizeof o); n = sizeof o;
+    if (IOConnectCallStructMethod(smc, 2, &in, sizeof in, &o, &n) != KERN_SUCCESS || o.result) return false;
+    if (type != ('f' << 24 | 'l' << 16 | 't' << 8 | ' ') || in.info.size != 4) return false;
+    memcpy(out, o.bytes, 4);
+    return *out >= 0 && *out < 1000;
+}
+/* battery drain in watts while on battery (fallback when the SMC key is not there) */
+static float battery_w(void) {
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+    if (!s) return -1;
+    float w = -1;
+    CFNumberRef a = IORegistryEntryCreateCFProperty(s, CFSTR("Amperage"), kCFAllocatorDefault, 0);
+    CFNumberRef v = IORegistryEntryCreateCFProperty(s, CFSTR("Voltage"), kCFAllocatorDefault, 0);
+    CFBooleanRef ext = IORegistryEntryCreateCFProperty(s, CFSTR("ExternalConnected"), kCFAllocatorDefault, 0);
+    int64_t ma = 0, mv = 0;
+    if (a && v && CFNumberGetValue(a, kCFNumberSInt64Type, &ma) && CFNumberGetValue(v, kCFNumberSInt64Type, &mv) && !(ext && CFBooleanGetValue(ext)) && ma < 0)
+        w = (float)(-ma * mv) / 1e6f;
+    if (a) CFRelease(a); if (v) CFRelease(v); if (ext) CFRelease(ext);
+    IOObjectRelease(s);
+    return w;
+}
 
 static int gpu_utilization(void) {
     io_iterator_t it;
@@ -30,17 +75,25 @@ static int gpu_utilization(void) {
 }
 
 static void *sampler(void *arg) {
-    uint64_t last_wall = 0, last_cpu = 0;
+    uint64_t last_wall = 0, last_cpu = 0, last_nj = 0;
     for (;;) {
         struct rusage ru; getrusage(RUSAGE_SELF, &ru);
         uint64_t cpu = (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000 + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
         uint64_t wall = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+        uint64_t prev_wall = last_wall;
         if (last_wall) stat_cpu = 100.0f * (float)(cpu - last_cpu) / (float)(wall - last_wall);
         last_wall = wall; last_cpu = cpu;
         task_vm_info_data_t vm; mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &cnt) == KERN_SUCCESS)
             stat_ram_mb = vm.phys_footprint / (1024.0f * 1024.0f);
         stat_gpu = gpu_utilization();
+        struct rusage_info_v6 ri;
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&ri) == 0) {
+            if (last_nj && prev_wall && wall > prev_wall && ri.ri_energy_nj >= last_nj) stat_game_w = (float)(ri.ri_energy_nj - last_nj) / ((float)(wall - prev_wall) * 1000.0f);   /* nJ per us -> mW -> W */
+            last_nj = ri.ri_energy_nj;
+        }
+        float p;
+        stat_sys_w = smc_read("PSTR", &p) ? p : battery_w();
         usleep(500000);
     }
     return NULL;

@@ -131,6 +131,7 @@ K(GetObjectInfo) {   /* (this, pdidoi, dwObj, dwHow): DIPH_BYOFFSET 1, DIPH_BYID
 K(GetProperty) { return 0x80070057u; }
 K(SetProperty) {   /* (this, rguidProp, header): DIPROP_BUFFERSIZE = 1, DIPROP_RANGE = 4 */
     Dev *d = dev(a[0]);
+    if (d->kind == DEV_JOY) { static int lg; if (lg++ < 40) LOG("joystick SetProperty %u how %u obj %#x data %d %d", a[1], rd32(a[2] + 12), rd32(a[2] + 8), (int32_t)rd32(a[2] + 16), (int32_t)rd32(a[2] + 20)); }
     if (a[1] == 1) d->buffer_size = rd32(a[2] + 16);
     if (a[1] == 4 && d->kind == DEV_JOY) {
         uint32_t how = rd32(a[2] + 12), obj = rd32(a[2] + 8);
@@ -180,7 +181,7 @@ static void joy_state(Dev *d, uint32_t out, uint32_t n) {
 K(GetDeviceState) {   /* (this, cb, data) */
     Dev *d = dev(a[0]);
     if (!d->acquired) return DIERR_NOTACQUIRED;
-    if (d->kind == DEV_JOY) { joy_state(d, a[2], a[1]); return COM_OK; }
+    if (d->kind == DEV_JOY) { static int lg; if (lg++ < 3) LOG("joystick GetDeviceState from %#x size %u", rd32(c->r[ESP]), a[1]); joy_state(d, a[2], a[1]); return COM_OK; }
     if (d->kind == DEV_KEYBOARD) {
         uint32_t n = a[1] < 256 ? a[1] : 256;
         for (uint32_t i = 0; i < n; i++) MEM[a[2] + i] = dik_down[i] ? 0x80 : 0;
@@ -218,6 +219,14 @@ K(SetDataFormat) {
     Dev *d = dev(a[0]);
     d->data_size = rd32(a[1] + 12);
     TRACE("SetDataFormat kind=%d size=%u objects=%u", d->kind, d->data_size, rd32(a[1] + 16));
+    if (d->kind == DEV_JOY) {   /* debug: the game's joystick format */
+        uint32_t n = rd32(a[1] + 16), o = rd32(a[1] + 20);
+        LOG("joystick data format: %u bytes, %u objects", d->data_size, n);
+        for (uint32_t i = 0; i < n && i < 64; i++) {
+            uint32_t e = o + 16 * i, g = rd32(e);
+            LOG("  obj %u: guid %#x ofs %u type %#x flags %#x", i, g ? rd32(g) : 0, rd32(e + 4), rd32(e + 8), rd32(e + 12));
+        }
+    }
     return COM_OK;
 }
 K(SetEventNotification) { return COM_OK; }
