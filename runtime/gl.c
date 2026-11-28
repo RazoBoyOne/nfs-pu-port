@@ -90,6 +90,7 @@ static int vsync_interval(void);
 
 /* ---- performance HUD (default on; NFS_HUD=0 disables, Cmd+J toggles): FPS and a frame-time graph ---- */
 volatile int hud_on = -1;
+volatile int lock60;   /* Cmd+L: present every Nth refresh so frames come at an even 60 Hz */
 static float ft_hist[240]; static int ft_pos;
 static const char *GLYPH[128];
 static void glyphs_init(void) {   /* 3x5 bitmaps, rows top to bottom */
@@ -189,6 +190,19 @@ static void present(void) {
         }
         LOG("window %dx%d px, image drawn at %d..%d x %d..%d", ww, wh, minx, maxx, miny, maxy);
         glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, fbo);
+    }
+    {   /* even pacing: with the 60 Hz lock, wait refresh/60 vblanks per frame (2 on a 120 Hz display) */
+        static int applied = -1;
+        int want = lock60 ? 100 : vsync_interval();
+        if (want != applied) {
+            int iv = want;
+            if (want == 100) {
+                const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(main_sdl_window()));
+                iv = dm && dm->refresh_rate > 61 ? (int)(dm->refresh_rate / 60.0f + 0.5f) : 1;
+            }
+            SDL_GL_SetSwapInterval(iv);
+            applied = want;
+        }
     }
     SDL_GL_SwapWindow(main_sdl_window());
     static __thread uint64_t t0; static __thread int n;

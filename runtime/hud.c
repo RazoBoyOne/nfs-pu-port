@@ -19,6 +19,20 @@ extern volatile float stat_cpu, stat_gpu, stat_ram_mb;
 SDL_Window *main_sdl_window(void);
 
 /* ---------------- text ---------------- */
+/* SF Mono (the system monospaced face), falling back to Menlo */
+static CTFontRef mono_font(float size, bool bold) {
+    const char *names[] = {bold ? "SFMono-Semibold" : "SFMono-Regular", bold ? "Menlo-Bold" : "Menlo-Regular"};
+    for (int i = 0; i < 2; i++) {
+        CFStringRef n = CFStringCreateWithCString(NULL, names[i], kCFStringEncodingUTF8);
+        CTFontRef f = CTFontCreateWithName(n, size, NULL);
+        CFRelease(n);
+        CFStringRef got = CTFontCopyPostScriptName(f);
+        char buf[64] = ""; CFStringGetCString(got, buf, sizeof buf, kCFStringEncodingUTF8); CFRelease(got);
+        if (!strncmp(buf, names[i], 6)) return f;
+        CFRelease(f);
+    }
+    return CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, size, NULL);
+}
 typedef struct TextTex { char key[96]; GLuint id; int w, h; uint64_t used; } TextTex;
 #define NTEXT 64
 static TextTex texts[NTEXT];
@@ -31,7 +45,7 @@ static TextTex *text_tex(const char *s, float size, bool bold) {
         if (texts[i].id && !strcmp(texts[i].key, key)) { texts[i].used = ++text_clock; return &texts[i]; }
         if (texts[i].used < slot->used) slot = &texts[i];
     }
-    CTFontRef font = CTFontCreateUIFontForLanguage(bold ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, size, NULL);
+    CTFontRef font = mono_font(size, bold);
     CFStringRef str = CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8);
     CFStringRef keys[] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
     CFTypeRef vals[] = {font, kCFBooleanTrue};
@@ -130,76 +144,56 @@ void hud_render(int ww, int wh, const float *hist, int n, int pos, int cap, floa
     glViewport(0, 0, ww, wh);
     sysinfo();
 
+    /* compact panel in the style of a performance HUD: label left, value right, monospaced */
     float s = wh / 1100.0f; if (s < 1) s = 1;
-    float X = 18 * s, Y = 18 * s, W = 380 * s, pad = 14 * s;
-    float H = 288 * s;
-    rounded(X, Y, W, H, 14 * s, 0.07f, 0.07f, 0.09f, 0.72f);
-    float x = X + pad, y = Y + pad;
-    char buf[160];
-
-    /* system */
-    snprintf(buf, sizeof buf, "%s  ·  %s", chip, os);
-    text(x, y, buf, 13 * s, true, 1, 1, 1, 0.95f); y += 19 * s;
-    snprintf(buf, sizeof buf, "%s  ·  %s  ·  %s", pipeline, gpu, refresh);
-    text(x, y, buf, 11 * s, false, 0.75f, 0.78f, 0.85f, 0.95f); y += 24 * s;
-
-    /* FPS */
+    float fs = 11.5f * s, row = 16 * s, pad = 10 * s;
+    float X = 14 * s, Y = 14 * s, W = 300 * s;
+    float minv = 1e9f, maxv = 0;
+    for (int i = 0; i < n; i++) { float v = hist[(pos - n + i + cap) % cap]; if (v < minv) minv = v; if (v > maxv) maxv = v; }
+    if (!n) minv = 0;
     float fps = avg_ms > 0 ? 1000.0f / avg_ms : 0;
-    snprintf(buf, sizeof buf, "%.0f", fps);
-    float fw = text(x, y, buf, 34 * s, true, 1, 1, 1, 1);
-    text(x + fw + 6 * s, y + 18 * s, "FPS", 13 * s, true, 0.7f, 0.72f, 0.78f, 1);
-    snprintf(buf, sizeof buf, "%.2f ms", avg_ms);
-    text(X + W - pad - text_w(buf, 15 * s, false), y + 14 * s, buf, 15 * s, false, 0.9f, 0.9f, 0.95f, 1);
-    y += 48 * s;
-
-    /* frame-time graph: 0..33 ms, guide lines at 8.3 (120 Hz) and 16.7 (60 Hz) */
-    float gx = x, gy = y, gw = W - 2 * pad, gh = 70 * s, top = 33.3f;
-    rect(gx, gy, gw, gh, 1, 1, 1, 0.04f);
-    const float guides[2] = {8.33f, 16.67f}; const char *gl[2] = {"120", "60"};
+    char v[12][64];
+    const char *lab[12] = {"Device", "OS", "Display", "Pipeline", "Game", "Render", "FPS", "Frame", "Min/Max", "CPU", "GPU", "Memory"};
+    snprintf(v[0], 64, "%s", chip); snprintf(v[1], 64, "%s", os); snprintf(v[2], 64, "%s  %s", gpu, refresh);
+    snprintf(v[3], 64, "%s", pipeline); snprintf(v[4], 64, "%d x %d", game_w, game_h); snprintf(v[5], 64, "%d x %d", fbo_w, fbo_h);
+    snprintf(v[6], 64, "%.0f", fps); snprintf(v[7], 64, "%.2f ms", avg_ms); snprintf(v[8], 64, "%.1f / %.1f ms", minv, maxv);
+    snprintf(v[9], 64, "%.0f %%", stat_cpu < 0 ? 0 : stat_cpu); snprintf(v[10], 64, "%.0f %%", stat_gpu < 0 ? 0 : stat_gpu);
+    snprintf(v[11], 64, "%.0f MB", stat_ram_mb < 0 ? 0 : stat_ram_mb);
+    float gh = 34 * s;
+    float H = pad * 2 + row * 12 + 8 * s + gh + 4 * s;
+    rounded(X, Y, W, H, 8 * s, 0.0f, 0.0f, 0.0f, 0.62f);
+    float y = Y + pad;
+    for (int i = 0; i < 12; i++) {
+        bool hot = i == 6;
+        text(X + pad, y, lab[i], fs, false, 0.62f, 0.64f, 0.68f, 1);
+        float r = 1, g = 1, b = 1;
+        if (i == 6) { if (fps >= 110) { r = 0.4f; g = 0.95f; b = 0.55f; } else if (fps >= 55) { r = 1; g = 0.85f; b = 0.3f; } else { r = 1; g = 0.4f; b = 0.35f; } }
+        text(X + W - pad - text_w(v[i], fs, hot), y, v[i], fs, hot, r, g, b, 1);
+        y += row;
+        if (i == 3 || i == 5 || i == 8) {   /* thin separators between groups */
+            rect(X + pad, y + 1 * s, W - 2 * pad, 1 * s, 1, 1, 1, 0.08f);
+        }
+    }
+    y += 6 * s;
+    /* frame-time line graph, 0..33 ms, guides at 120 and 60 Hz */
+    float gx = X + pad, gw = W - 2 * pad, top = 33.3f;
+    rect(gx, y, gw, gh, 1, 1, 1, 0.05f);
+    const float guides[2] = {8.33f, 16.67f};
     for (int k = 0; k < 2; k++) {
-        float ly = gy + gh - gh * guides[k] / top;
-        glColor4f(1, 1, 1, 0.18f); glLineWidth(1 * s);
-        glBegin(GL_LINES); glVertex2f(gx, ly); glVertex2f(gx + gw, ly); glEnd();
-        text(gx + gw - text_w(gl[k], 9 * s, false) - 3 * s, ly - 12 * s, gl[k], 9 * s, false, 1, 1, 1, 0.45f);
+        float ly = y + gh - gh * guides[k] / top;
+        rect(gx, ly, gw, 1 * s, 1, 1, 1, 0.14f);
     }
     if (n > 1) {
-        glBegin(GL_QUAD_STRIP);   /* soft fill under the line */
-        for (int i = 0; i < n; i++) {
-            float v = hist[(pos - n + i + cap) % cap]; if (v > top) v = top;
-            float px = gx + gw * i / (cap - 1), py = gy + gh - gh * v / top;
-            frame_color(v, 0.16f); glVertex2f(px, gy + gh); glVertex2f(px, py);
-        }
-        glEnd();
-        glEnable(GL_LINE_SMOOTH); glHint(GL_LINE_SMOOTH_HINT, GL_NICEST); glLineWidth(2.0f * s);
+        glEnable(GL_LINE_SMOOTH); glHint(GL_LINE_SMOOTH_HINT, GL_NICEST); glLineWidth(1.5f * s);
         glBegin(GL_LINE_STRIP);
         for (int i = 0; i < n; i++) {
-            float v = hist[(pos - n + i + cap) % cap]; if (v > top) v = top;
-            frame_color(v, 0.95f);
-            glVertex2f(gx + gw * i / (cap - 1), gy + gh - gh * v / top);
+            float fv = hist[(pos - n + i + cap) % cap]; if (fv > top) fv = top;
+            frame_color(fv, 0.95f);
+            glVertex2f(gx + gw * i / (cap - 1), y + gh - gh * fv / top);
         }
         glEnd();
         glDisable(GL_LINE_SMOOTH);
     }
-    y += gh + 14 * s;
-
-    /* load bars */
-    struct { const char *name; float val, max; const char *unit; } bars[3] = {
-        {"CPU", stat_cpu < 0 ? 0 : stat_cpu, 400, "%"}, {"GPU", stat_gpu < 0 ? 0 : stat_gpu, 100, "%"},
-        {"RAM", stat_ram_mb < 0 ? 0 : stat_ram_mb, 4096, " MB"}};
-    for (int b = 0; b < 3; b++) {
-        text(x, y, bars[b].name, 11 * s, true, 0.75f, 0.78f, 0.85f, 1);
-        float bx = x + 40 * s, bw = gw - 40 * s - 80 * s, bh = 7 * s, byy = y + 5 * s;
-        rect(bx, byy, bw, bh, 1, 1, 1, 0.08f);
-        float f = bars[b].val / bars[b].max; if (f > 1) f = 1;
-        rect(bx, byy, bw * f, bh, 0.38f, 0.72f, 1.0f, 0.9f);
-        snprintf(buf, sizeof buf, "%.0f%s", bars[b].val, bars[b].unit);
-        text(X + W - pad - text_w(buf, 11 * s, false), y, buf, 11 * s, false, 1, 1, 1, 0.9f);
-        y += 18 * s;
-    }
-    y += 4 * s;
-    snprintf(buf, sizeof buf, "Game %d×%d   →   Render %d×%d", game_w, game_h, fbo_w, fbo_h);
-    text(x, y, buf, 11 * s, false, 0.75f, 0.78f, 0.85f, 1);
-
     glMatrixMode(GL_TEXTURE); glPopMatrix();
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
