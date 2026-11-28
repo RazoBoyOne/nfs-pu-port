@@ -10,8 +10,8 @@ done
 CFLAGS="-O2 -frounding-math -ffp-contract=off -w"
 n=0
 for f in build/gen_cov/*.c; do
-  clang $CFLAGS -c -I recomp/include -I build/gen_cov -o build/obj_cov/$(basename $f .c).o $f &
-  n=$((n + 1)); [ $((n % 8)) = 0 ] && wait
+  nice -n 10 clang $CFLAGS -c -I recomp/include -I build/gen_cov -o build/obj_cov/$(basename $f .c).o $f &
+  n=$((n + 1)); [ $((n % 4)) = 0 ] && wait
 done
 clang -O2 -c -o build/obj_cov/zz_cov.o tools/cov/cov.c
 wait
