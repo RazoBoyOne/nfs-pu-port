@@ -99,6 +99,10 @@ static void glyphs_init(void) {   /* 3x5 bitmaps, rows top to bottom */
     GLYPH['9'] = "111101111001111"; GLYPH['.'] = "000000000000010"; GLYPH['F'] = "111100110100100";
     GLYPH['P'] = "111101111100100"; GLYPH['S'] = "111100111001111"; GLYPH['m'] = "000000111111101";
     GLYPH['s'] = "000011010001110"; GLYPH[' '] = "000000000000000";
+    GLYPH['C'] = "111100100100111"; GLYPH['U'] = "101101101101111"; GLYPH['G'] = "111100101101111";
+    GLYPH['R'] = "110101110101101"; GLYPH['A'] = "010101111101101"; GLYPH['M'] = "101111111101101";
+    GLYPH['B'] = "110101110101110"; GLYPH['%'] = "101001010100101"; GLYPH['x'] = "000101010101000";
+    GLYPH['>'] = "100010001010100"; GLYPH['-'] = "000000111000000"; GLYPH[':'] = "000010000010000";
 }
 static void hud_text(float x, float y, float px, const char *t) {
     glBegin(GL_QUADS);
@@ -113,7 +117,7 @@ static void hud_text(float x, float y, float px, const char *t) {
     glEnd();
 }
 static void hud_draw(int ww, int wh, float frame_ms) {
-    if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = !(e && *e == '0'); glyphs_init(); }
+    if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = !(e && *e == '0'); glyphs_init(); void stats_start(void); stats_start(); }
     ft_hist[ft_pos++ % 240] = frame_ms;
     if (getenv("NFS_FPS")) {   /* debug: every 240 frames, average / worst frame and hitch count */
         static float mx; static int hitches;
@@ -139,7 +143,7 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glViewport(0, 0, ww, wh);
     float s = wh / 900.0f; if (s < 1) s = 1;
-    float bx = 16 * s, by = 16 * s, bw = 300 * s, bh = 110 * s;
+    float bx = 16 * s, by = 16 * s, bw = 330 * s, bh = 160 * s;
     glColor4f(0, 0, 0, 0.6f);
     glBegin(GL_QUADS); glVertex2f(bx, by); glVertex2f(bx + bw, by); glVertex2f(bx + bw, by + bh); glVertex2f(bx, by + bh); glEnd();
     char t[64];
@@ -163,6 +167,13 @@ static void hud_draw(int ww, int wh, float frame_ms) {
         glVertex2f(x0, gy + gh - h); glVertex2f(x1, gy + gh - h); glVertex2f(x1, gy + gh); glVertex2f(x0, gy + gh);
     }
     glEnd();
+    /* CPU / GPU / memory and the two resolutions */
+    extern volatile float stat_cpu, stat_gpu, stat_ram_mb;
+    glColor4f(1, 1, 1, 1);
+    snprintf(t, sizeof t, "CPU %.0f%%  GPU %.0f%%  RAM %.0f MB", stat_cpu < 0 ? 0 : stat_cpu, stat_gpu < 0 ? 0 : stat_gpu, stat_ram_mb < 0 ? 0 : stat_ram_mb);
+    hud_text(bx + 10 * s, by + 108 * s, 3 * s, t);
+    snprintf(t, sizeof t, "%dx%d -> %dx%d", game_w, game_h, fbo_w, fbo_h);
+    hud_text(bx + 10 * s, by + 132 * s, 3 * s, t);
     glMatrixMode(GL_TEXTURE); glPopMatrix();
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
