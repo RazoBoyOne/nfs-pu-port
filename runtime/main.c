@@ -132,7 +132,18 @@ void dispatch(CPU *c, uint32_t t) {
         for (const char *ov = getenv("NFS_RET_OVERRIDE"); ov && *ov; ov = strchr(ov, ',') ? strchr(ov, ',') + 1 : "") {
             if (strtoul(ov, NULL, 0) == a0) c->r[EAX] = strtoul(strchr(ov, '=') + 1, NULL, 0);
         }
+        /* debug: NFS_PATCH_RET="off=val,..." writes dwords into the returned struct */
+        for (const char *pp = getenv("NFS_PATCH_RET"); pp && *pp && c->r[EAX] > 0x10000; pp = strchr(pp, ',') ? strchr(pp, ',') + 1 : "")
+            wr32(c->r[EAX] + strtoul(pp, NULL, 0), strtoul(strchr(pp, '=') + 1, NULL, 0));
         LOG("call %#x(%#x, %#x, %#x) -> %#x", t, a0, a1, a2, c->r[EAX]);
+        if (getenv("NFS_DUMP_RET") && c->r[EAX] > 0x10000) {   /* debug: dump the returned struct */
+            char line[200]; uint32_t p = c->r[EAX];
+            for (int o = 0; o < 0xd0; o += 16) {
+                int n = snprintf(line, sizeof line, "  +%02x:", o);
+                for (int k = 0; k < 16; k += 4) n += snprintf(line + n, sizeof line - n, " %08x", rd32(p + o + k));
+                LOG("%s", line);
+            }
+        }
         return;
     }
     f(c);
