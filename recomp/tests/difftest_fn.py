@@ -49,7 +49,7 @@ subprocess.run(['clang', '-O2', '-shared', '-fPIC', '-frounding-math', '-ffp-con
 class CPU(ctypes.Structure):
     _fields_ = ([('r', ctypes.c_uint32 * 8)] +
                 [(n, ctypes.c_uint32) for n in ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
-                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')])
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')] + [('xmm', ctypes.c_uint32 * 32)])
 
 T = ctypes.CDLL(lib)
 assert T.t_sizeof_cpu() == ctypes.sizeof(CPU)

@@ -1,6 +1,6 @@
 """Generate C for every function entry of Porsche.exe.
 
-usage: gen.py Porsche.exe discovered.json OUT_DIR
+usage: gen.py IMAGE discovered.json OUT_DIR [tag]
 
 Output (derived from EA's code: never commit or distribute, OUT_DIR is in build/):
   funcs.h          prototypes
@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lift as L
 
 exe, disc_path, out = sys.argv[1:4]
+TAG = sys.argv[4] if len(sys.argv) > 4 else 'main'   # module tag: table symbol GUEST_FUNCS_<tag>
 os.makedirs(out, exist_ok=True)
 pe = pefile.PE(exe)
 BASE = pe.OPTIONAL_HEADER.ImageBase
@@ -202,11 +203,11 @@ with open(os.path.join(out, 'funcs.h'), 'w') as f:
         f.write(f"void {fname(e)}(CPU *c);\n")
 with open(os.path.join(out, 'functable.c'), 'w') as f:
     f.write('#include "funcs.h"\n#include "functable.h"\n')
-    f.write(f"const GuestFunc GUEST_FUNCS[{len(entries)}] = {{\n")
+    f.write(f"const GuestFunc GUEST_FUNCS_{TAG}[{len(entries)}] = {{\n")
     for e in entries:
         f.write(f"  {{0x{e:x}u, {fname(e)}}},\n")
     f.write("};\n")
-    f.write(f"const unsigned GUEST_FUNCS_COUNT = {len(entries)};\n")
+    f.write(f"const unsigned GUEST_FUNCS_{TAG}_COUNT = {len(entries)};\n")
 
 # tail-call cycles would turn guest loops into unbounded C recursion
 def find_cycles():

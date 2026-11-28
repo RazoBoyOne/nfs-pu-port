@@ -4,7 +4,7 @@ states side by side with Unicorn (reference x86 emulator).
 
 usage: difftest.py Porsche.exe ghidra/functions.tsv [trials_per_sample]
 """
-import sys, os, ctypes, random, subprocess, runpy, io, contextlib, collections, tempfile
+import sys, os, ctypes, random, struct, subprocess, runpy, io, contextlib, collections, tempfile
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from capstone.x86 import X86_OP_REG, X86_OP_MEM, X86_OP_IMM, X86_REG_INVALID, X86_REG_FS
 from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_PROT_ALL
@@ -27,6 +27,7 @@ img, BASE = D['img'], D['BASE']
 md = Cs(CS_ARCH_X86, CS_MODE_32); md.detail = True
 
 CONTROL = ('j', 'call', 'ret', 'loop')
+SSE_SCALAR = {'movss', 'comiss', 'ucomiss'}   # the only SSE the lifter supports
 SKIP = {'int3', 'int', 'hlt', 'cpuid', 'rdtsc', 'daa', 'das', 'aaa'}
 
 def form(ins):
@@ -47,7 +48,7 @@ skipped = collections.Counter()
 for a in sorted(D['insn_at']):
     ins = next(md.disasm(img[a - BASE:a - BASE + 16], a, 1))
     m = ins.mnemonic
-    if m.startswith(CONTROL) or m in SKIP or any(g in (ins.group_name(x) for x in ins.groups) for g in ('fpu', 'mmx', '3dnow', 'sse1', 'sse2')) or m.startswith('f'):
+    if m.startswith(CONTROL) or m in SKIP or (m not in SSE_SCALAR and any(g in (ins.group_name(x) for x in ins.groups) for g in ('fpu', 'mmx', '3dnow', 'sse1', 'sse2'))) or m.startswith('f'):
         continue
     if any(o.type == X86_OP_MEM and o.mem.segment == X86_REG_FS for o in ins.operands):
         skipped['fs-segment'] += 1
@@ -92,7 +93,7 @@ subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-Wno-unused-variable', '-I'
 class CPU(ctypes.Structure):
     _fields_ = ([('r', ctypes.c_uint32 * 8)] + [(n, ctypes.c_uint32) for n in
                 ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
-                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')])
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')] + [('xmm', ctypes.c_uint32 * 32)])
 
 T = ctypes.CDLL(lib)
 assert T.t_sizeof_cpu() == ctypes.sizeof(CPU), "CPU struct layout differs between C and ctypes"
@@ -175,6 +176,14 @@ def place_mem(ins, regs):
             regs[RIDX[b]] = (target - o.mem.disp) & 0xffffffff
         return
 
+def rand_f32():
+    """float bit patterns: ordinary values, zeros, infinities, NaNs, random bits"""
+    k = rng.random()
+    if k < 0.05: return rng.choice([0, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f800001, 0xffc00001])
+    if k < 0.6: return struct.unpack('<I', struct.pack('<f', rng.uniform(-1000, 1000)))[0]
+    if k < 0.7: return struct.unpack('<I', struct.pack('<f', float(rng.randrange(-4, 5))))[0]
+    return rng.getrandbits(32)
+
 def rand32():
     k = rng.randrange(6)
     if k == 0: return rng.choice([0, 1, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, 0xffffffff])
@@ -212,6 +221,9 @@ for k, (ins, code) in enumerate(lifted):
         uc.mem_write(at, bytes(ins.bytes))
         for i, r in enumerate(REGS): uc.reg_write(r, regs[i])
         uc.reg_write(UC_X86_REG_EFLAGS, flags_in | 0x202 | (0x400 if df else 0))
+        xmm_in = [[rand_f32() for _ in range(4)] for _ in range(8)]
+        for i in range(8):
+            uc.reg_write(UC_X86_REG_XMM0 + i, sum(v << (32 * j) for j, v in enumerate(xmm_in[i])))
         ref_fault = False
         uc_fault[0] = False
         try:
@@ -222,6 +234,8 @@ for k, (ins, code) in enumerate(lifted):
         # ours
         ctypes.memmove(MEMP + SCRATCH, scratch, SCRATCH_SZ); ctypes.memmove(MEMP + STACK, stack, STACK_SZ)
         c = CPU(); c.r[:] = regs; c.fop = 0; c.fexp = flags_in; c.df = df
+        for i in range(8):
+            for j in range(4): c.xmm[4 * i + j] = xmm_in[i][j]
         our_fault = bool(T.t_run(k, ctypes.byref(c)))
         checked += 1
         if ref_fault or our_fault:
@@ -232,6 +246,11 @@ for k, (ins, code) in enumerate(lifted):
         if list(c.r) != out_ref:
             diff = [(L.REG32[i], hex(regs[i]), hex(out_ref[i]), hex(c.r[i])) for i in range(8) if c.r[i] != out_ref[i]]
             fails[k].append(f"regs (name,in,ref,ours): {diff}")
+            continue
+        xr = [uc.reg_read(UC_X86_REG_XMM0 + i) for i in range(8)]
+        xo = [sum(c.xmm[4 * i + j] << (32 * j) for j in range(4)) for i in range(8)]
+        if xr != xo:
+            fails[k].append(f"xmm differs: {[(i, hex(xr[i]), hex(xo[i])) for i in range(8) if xr[i] != xo[i]]}")
             continue
         fm = defined_flags(ins, regs)
         fr = uc.reg_read(UC_X86_REG_EFLAGS) & fm

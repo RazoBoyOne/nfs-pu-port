@@ -6,9 +6,12 @@ typedef struct GuestFunc {
     void (*fn)(CPU *);
 } GuestFunc;
 
-/* sorted by addr; generated into build/gen/functable.c */
-extern const GuestFunc GUEST_FUNCS[];
-extern const unsigned GUEST_FUNCS_COUNT;
+/* sorted by addr; each module's table is generated as GUEST_FUNCS_<tag> (functable.c in each build/gen dir),
+   the runtime merges them into GUEST_FUNCS at startup */
+extern const GuestFunc *GUEST_FUNCS;
+extern unsigned GUEST_FUNCS_COUNT;
+extern const GuestFunc GUEST_FUNCS_main[];
+extern const unsigned GUEST_FUNCS_main_COUNT;
 
 static inline void (*guest_func_lookup(uint32_t addr))(CPU *) {
     unsigned lo = 0, hi = GUEST_FUNCS_COUNT;

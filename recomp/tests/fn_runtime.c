@@ -10,6 +10,8 @@
 #include <unistd.h>
 
 uint8_t *MEM;
+const GuestFunc *GUEST_FUNCS;
+unsigned GUEST_FUNCS_COUNT;
 static sigjmp_buf jb;
 static volatile sig_atomic_t in_call;   /* jb is valid only while a guest call runs */
 static char msg[256];
@@ -51,6 +53,7 @@ const char *t_msg(void) { return msg; }
 uint32_t t_msg_eip(void) { return msg_eip; }
 
 uint8_t *t_init(void) {
+    GUEST_FUNCS = GUEST_FUNCS_main; GUEST_FUNCS_COUNT = GUEST_FUNCS_main_COUNT;
     MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     static uint8_t altstack[1 << 16];
     stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};

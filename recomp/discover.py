@@ -8,7 +8,7 @@ missing one makes the game abort at runtime with a logged address (never
 silent misbehaviour). So we accept every candidate that decodes to valid,
 non-overlapping code, and we report everything we reject.
 
-usage: discover.py Porsche.exe ghidra_functions.tsv out.json
+usage: discover.py IMAGE.exe|dll ghidra_functions.tsv|- out.json
 """
 import sys, os, json, collections
 import pefile
@@ -225,9 +225,15 @@ def drain():
 
 # 1. Direct control flow from the entry point: highest confidence.
 drain()
-# 2. Ghidra's functions.
-for line in open(ghidra_tsv).read().splitlines()[1:]:
-    pending.append((int(line.split('\t')[0], 16), 'ghidra', True))
+# 2. Exported functions (DLLs) and Ghidra's functions ('-' = no Ghidra seeds).
+if hasattr(pe, 'DIRECTORY_ENTRY_EXPORT'):
+    for e in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+        if is_code(BASE + e.address):
+            pending.append((BASE + e.address, 'export', False))
+    drain()
+if ghidra_tsv != '-':
+    for line in open(ghidra_tsv).read().splitlines()[1:]:
+        pending.append((int(line.split('\t')[0], 16), 'ghidra', True))
 drain()
 # 3. Relocated pointers into code (vtables, callbacks, push offset func, ...).
 #    A relocated value is a possible function pointer only when it is an

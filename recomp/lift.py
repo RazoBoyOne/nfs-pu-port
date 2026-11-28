@@ -98,6 +98,30 @@ STRSZ = {'b': 8, 'w': 16, 'd': 32}
 NOPS = {'nop', 'wait', 'prefetcht0', 'prefetchw', 'prefetchnta', 'prefetcht1', 'prefetcht2'}
 
 
+def xmm_index(ins, op):
+    name = ins.reg_name(op.reg)
+    if not name.startswith('xmm'):
+        raise Unsupported(f"register {name}")
+    return int(name[3:])
+
+
+def lift_sse_scalar(x, ins, m, ops):
+    d, s_ = ops
+    if m == 'movss':
+        if d.type == X86_OP_REG and s_.type == X86_OP_MEM:     # load: upper lanes zeroed
+            return "{ " + f"c->xmm[{xmm_index(ins, d)}][0] = rd32({x.addr(s_)}); c->xmm[{xmm_index(ins, d)}][1] = c->xmm[{xmm_index(ins, d)}][2] = c->xmm[{xmm_index(ins, d)}][3] = 0;" + " }"
+        if d.type == X86_OP_MEM:                                 # store low lane
+            return "{ " + f"wr32({x.addr(d)}, c->xmm[{xmm_index(ins, s_)}][0]);" + " }"
+        return "{ " + f"c->xmm[{xmm_index(ins, d)}][0] = c->xmm[{xmm_index(ins, s_)}][0];" + " }"   # reg-reg: low lane only
+    # comiss / ucomiss: same flags as fcomi (exception differences are not modelled)
+    a = f"(double)xmm_f(c, {xmm_index(ins, d)})"
+    if s_.type == X86_OP_MEM:
+        b = f"rdf32({x.addr(s_)})"
+    else:
+        b = f"(double)xmm_f(c, {xmm_index(ins, s_)})"
+    return "{ " + f"fcomi(c, {a}, {b});" + " }"
+
+
 def lift(ins):
     """Return C code (a single block) for a non-control-flow instruction."""
     x = Ctx(ins)
@@ -110,6 +134,11 @@ def lift(ins):
 
     if m in ('emms', 'femms'):
         return "{ c->tagempty = 0xffu; }"   # exact: marks all x87 registers empty
+    # scalar SSE float moves/compares (used by compiler-generated code in the OpenGL driver)
+    if m in ('movss', 'comiss', 'ucomiss'):
+        return lift_sse_scalar(x, ins, m, ops)
+    if m.startswith('cmov'):
+        return "{ " + f"if (cond(c, {cond_index(m, 'cmov')})) {{ {x.write(ops[0], x.read(ops[1], x.size(ops[0])))} }}" + " }"
     groups = {ins.group_name(g) for g in ins.groups}
     if groups & {'mmx', '3dnow', 'sse1', 'sse2', 'sse3', 'ssse3', 'sse41', 'sse42', 'avx'}:
         raise Unsupported(f"SIMD {ins.mnemonic}")   # game is told via cpuid that there is no SIMD
@@ -458,6 +487,7 @@ def lift_x87(ins):
             else: bad()
         elif op == 0xdb:
             if reg == 0: E.append(f"fpush(c, (double)(int32_t)rd32({A}));")
+            elif reg == 1: E.append(f"wr32({A}, (uint32_t)fistt32(ST(0))); fpop(c);")    # fisttp m32
             elif reg == 2: E.append(f"wr32({A}, (uint32_t)fist32(ST(0)));")
             elif reg == 3: E.append(f"wr32({A}, (uint32_t)fist32(ST(0))); fpop(c);")
             elif reg == 5: E.append(f"fpush(c, rdf80({A}));")
@@ -465,6 +495,7 @@ def lift_x87(ins):
             else: bad()
         elif op == 0xdd:
             if reg == 0: E.append(f"fpush(c, rdf64({A}));")
+            elif reg == 1: E.append(f"wr64({A}, (uint64_t)fistt64(ST(0))); fpop(c);")    # fisttp m64
             elif reg == 2: E.append(f"wrf64({A}, ST(0));")
             elif reg == 3: E.append(f"wrf64({A}, ST(0)); fpop(c);")
             elif reg == 4: E.append(f"frstor(c, {A});")
@@ -473,6 +504,7 @@ def lift_x87(ins):
             else: bad()
         elif op == 0xdf:
             if reg == 0: E.append(f"fpush(c, (double)(int16_t)rd16({A}));")
+            elif reg == 1: E.append(f"wr16({A}, (uint16_t)fistt16(ST(0))); fpop(c);")    # fisttp m16
             elif reg == 2: E.append(f"wr16({A}, (uint16_t)fist16(ST(0)));")
             elif reg == 3: E.append(f"wr16({A}, (uint16_t)fist16(ST(0))); fpop(c);")
             elif reg == 5: E.append(f"fpush(c, (double)(int64_t)rd64({A}));")
@@ -529,6 +561,7 @@ def lift_x87(ins):
     elif op == 0xdb:
         if modrm == 0xe2: pass                       # fnclex: exception flags are not modelled
         elif modrm == 0xe3: E.append("fninit(c);")
+        elif reg in (5, 6): E.append(f"fcomi(c, ST(0), {si});")             # fucomi / fcomi
         else: bad()
     elif op == 0xdd:
         if reg == 0: E.append(f"c->tagempty |= 1u << ((c->top + {rm}) & 7);")    # ffree
@@ -537,6 +570,7 @@ def lift_x87(ins):
         else: bad()
     elif op == 0xdf:
         if modrm == 0xe0: E.append("set16(c, EAX, fstsw(c));")
+        elif reg in (5, 6): E.append(f"fcomi(c, ST(0), {si}); fpop(c);")    # fucomip / fcomip
         else: bad()
     else:
         bad()

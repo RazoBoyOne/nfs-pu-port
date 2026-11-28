@@ -36,6 +36,7 @@ typedef struct CPU {
     uint32_t cw;                          /* control word */
     uint32_t cc;                          /* status word condition bits C0..C3 (mask 0x4700) */
     uint32_t ret_to;                      /* return address popped by the last `ret` */
+    uint32_t xmm[8][4];                   /* SSE registers (only scalar float moves/compares are lifted) */
 } CPU;
 
 extern uint8_t *MEM; /* base of the 4 GB guest address space */
@@ -207,9 +208,18 @@ static inline void fcompare(CPU *c, double a, double b) {
     uint32_t r = a > b ? 0 : a < b ? FC0 : a == b ? FC3 : (FC0 | FC2 | FC3);
     c->cc = (c->cc & ~FCC) | r;
 }
+/* fcomi/fucomi/comiss: ZF PF CF from an ordered/unordered compare; OF SF AF cleared */
+static inline void fcomi(CPU *c, double a, double b) {
+    set_flags_explicit(c, a > b ? 0 : a < b ? F_CF : a == b ? F_ZF : (F_ZF | F_PF | F_CF));
+}
+static inline float xmm_f(CPU *c, int r) { float f; memcpy(&f, &c->xmm[r][0], 4); return f; }
 static inline uint16_t fstsw(CPU *c) { return (uint16_t)((c->cc & FCC) | ((c->top & 7) << 11)); }
 
 /* float -> integer with x87 "integer indefinite" on overflow/NaN; rounds by RC via host mode */
+/* fisttp (SSE3): truncate regardless of RC */
+static inline int16_t fistt16(double v) { double r = trunc(v); return (r >= -32768.0 && r <= 32767.0) ? (int16_t)r : (int16_t)0x8000; }
+static inline int32_t fistt32(double v) { double r = trunc(v); return (r >= -2147483648.0 && r <= 2147483647.0) ? (int32_t)r : (int32_t)0x80000000; }
+static inline int64_t fistt64(double v) { double r = trunc(v); return (r >= -9223372036854775808.0 && r < 9223372036854775808.0) ? (int64_t)r : (int64_t)0x8000000000000000ull; }
 static inline int16_t fist16(double v) {
     double r = nearbyint(v);
     return (r >= -32768.0 && r <= 32767.0) ? (int16_t)r : (int16_t)0x8000;

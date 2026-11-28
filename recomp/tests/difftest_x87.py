@@ -81,7 +81,7 @@ subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-frounding-math', '-ffp-con
 class CPU(ctypes.Structure):
     _fields_ = ([('r', ctypes.c_uint32 * 8)] +
                 [(n, ctypes.c_uint32) for n in ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
-                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')])
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')] + [('xmm', ctypes.c_uint32 * 32)])
 
 T = ctypes.CDLL(lib)
 assert T.t_sizeof_cpu() == ctypes.sizeof(CPU), "CPU struct layout differs between C and ctypes"; T.t_init.restype = ctypes.c_void_p
@@ -255,6 +255,13 @@ for k, (ins, code, f) in enumerate(lifted):
            ((op, modrm) == (0xd9, 0xf1) and not (math.isfinite(vals[0]) and vals[0] > 0 and math.isfinite(vals[1]))):
             deviations['special input to fprem/fprem1/fyl2x (Unicorn not exact)'] += 1
             continue
+        # fisttp out of range / NaN / inf: the SDM stores the integer indefinite (0x80..0);
+        # Unicorn saturates instead. Not a reference there.
+        if kind == 'm' and op in (0xdb, 0xdf, 0xdd) and reg == 1:
+            lim = {0xdf: 2**15, 0xdb: 2**31, 0xdd: 2**63}[op]
+            if not math.isfinite(vals[0]) or not (-lim <= math.trunc(vals[0]) < lim):
+                deviations['fisttp out of range (Unicorn saturates)'] += 1
+                continue
         msg = None
         if utop != c.top:
             msg = f"TOP ref={utop} ours={c.top}"
