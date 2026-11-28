@@ -41,7 +41,8 @@ CODE_HI = max(BASE + s.VirtualAddress + s.Misc_VirtualSize for s in pe.sections 
 disc = json.load(open(DISC))
 funcs = disc['primary']
 
-lib = os.path.join(OBJ, 'fntest.dylib')
+SHARD = os.environ.get('FNSHARD')   # 'k/N': this process tests every N-th function starting at k
+lib = os.path.join(OBJ, f"fntest{'_' + SHARD.replace('/', '_') if SHARD else ''}.dylib")
 subprocess.run(['clang', '-O2', '-shared', '-fPIC', '-frounding-math', '-ffp-contract=off', '-Wno-unused-label',
                 '-I', os.path.join(ROOT, 'recomp/include'), '-o', lib, os.path.join(HERE, 'fn_runtime.c')]
                + glob.glob(os.path.join(OBJ, 'funcs_*.o')) + [os.path.join(OBJ, 'functable.o')], check=True)
@@ -220,6 +221,9 @@ def main():
     order = list(funcs)
     rng.shuffle(order)
     if MAXF: order = order[:MAXF]
+    if SHARD:
+        k, n = map(int, SHARD.split('/'))
+        order = order[k::n]
     if os.environ.get('FNONLY'): order = [int(x, 16) for x in os.environ['FNONLY'].split(',')]
     start = int(os.environ.get('FNSTART', '0'))
     progress = os.environ.get('FNPROGRESS')

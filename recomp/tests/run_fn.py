@@ -5,7 +5,8 @@ import sys, os, subprocess, json, collections, time
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:6] + [sys.argv[6] if len(sys.argv) > 6 else '99']
 limit = int(sys.argv[7]) if len(sys.argv) > 7 else 60
-prog = os.path.join(os.path.dirname(args[2]), 'fn_progress.txt')
+shard = os.environ.get('FNSHARD', '')
+prog = os.path.join(os.path.dirname(args[2]), 'fn_progress' + ('_' + shard.replace('/', '_') if shard else '') + '.txt')
 stats, fails, hung, ref_crash, matched = collections.Counter(), {}, [], [], set()
 start = 0
 while True:
