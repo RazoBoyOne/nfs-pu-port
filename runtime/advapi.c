@@ -46,7 +46,8 @@ static const char *root_name(const char *s) {
 static char *reg_str(char **p) {
     char *s = *p + 1, *o = s, *r = s;
     while (*s && *s != '"') { if (*s == '\\' && s[1]) s++; *o++ = *s++; }
-    *o = 0; *p = *s ? s + 1 : s;
+    char *end = *s ? s + 1 : s;   /* before the terminator overwrites the closing quote */
+    *o = 0; *p = end;
     return r;
 }
 static bool load(const char *path) {
