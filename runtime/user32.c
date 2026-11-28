@@ -372,7 +372,28 @@ K(ShowCursor) {
     return v;
 }
 K(GetCursorPos) { wr32(a[0], mouse_x); wr32(a[0] + 4, mouse_y); return 1; }
-K(SetCursorPos) { return 1; }
+/* SetCursorPos (screen = client coordinates here): the game's cursor and the Mac cursor go to the
+   same spot, so the next mouse move continues from there instead of jumping back */
+typedef struct Warp { float x, y; } Warp;
+static void main_warp(void *p) {
+    Warp *w = p;
+    if (nwins && wins[0].sdl) SDL_WarpMouseInWindow(wins[0].sdl, w->x, w->y);
+    free(w);
+}
+K(SetCursorPos) {
+    int x = (int32_t)a[0], y = (int32_t)a[1];
+    if (x < 0) x = 0; if (y < 0) y = 0; if (x >= disp_w) x = disp_w - 1; if (y >= disp_h) y = disp_h - 1;
+    mouse_x = x; mouse_y = y;
+    if (nwins && wins[0].sdl) {
+        int ww, wh; SDL_GetWindowSize(wins[0].sdl, &ww, &wh);
+        double sc = fmin((double)ww / disp_w, (double)wh / disp_h);
+        double ox = (ww - disp_w * sc) / 2, oy = (wh - disp_h * sc) / 2;
+        Warp *w = malloc(sizeof *w);
+        w->x = (float)(ox + (x + 0.5) * sc); w->y = (float)(oy + (y + 0.5) * sc);
+        SDL_RunOnMainThread(main_warp, w, false);
+    }
+    return 1;
+}
 K(ScreenToClient) { return 1; }
 K(ClientToScreen) { return 1; }
 K(GetKeyState) { return vk_down[a[0] & 255] ? 0xff80 : 0; }
