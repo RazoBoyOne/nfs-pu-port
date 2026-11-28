@@ -40,14 +40,37 @@ static SDL_GLContext ctx_get(uint32_t h) { return h >= 0x60000 && h < 0x60000u +
 void main_window_size(int *w, int *h);
 static __thread GLuint fbo, fbo_color, fbo_depth;
 static __thread int fbo_w, fbo_h;
+/* Internal resolution: the game believes it renders at its display mode (e.g. 640x480), but the
+   target is as large as the window's pixels allow (like nGlide's internal resolution on Windows).
+   Viewport, scissor, line width and pixel reads are scaled. NFS_RENDER_SCALE=<k> forces a factor. */
+static __thread int game_w, game_h;
+static __thread uint32_t g_vp[4], g_sc[4];
+static __thread float g_lw = 1;
+static __thread bool have_vp, have_sc;
+static inline double kx(void) { return game_w ? (double)fbo_w / game_w : 1; }
+static inline double ky(void) { return game_h ? (double)fbo_h / game_h : 1; }
+static void apply_vp(void) {
+    if (have_vp) glViewport(lround(g_vp[0] * kx()), lround(g_vp[1] * ky()), lround((int)g_vp[2] * kx()), lround((int)g_vp[3] * ky()));
+}
+static void apply_sc(void) {
+    if (have_sc) glScissor(lround(g_sc[0] * kx()), lround(g_sc[1] * ky()), lround((int)g_sc[2] * kx()), lround((int)g_sc[3] * ky()));
+}
 static void ensure_fbo(void) {
     int w, h; main_window_size(&w, &h);
-    if (fbo && w == fbo_w && h == fbo_h) return;
+    int ww = 0, wh = 0;
+    SDL_GetWindowSizeInPixels(main_sdl_window(), &ww, &wh);
+    double k = fmin((double)ww / w, (double)wh / h);
+    const char *e = getenv("NFS_RENDER_SCALE");
+    if (e && atof(e) > 0) k = atof(e);
+    if (k < 1) k = 1;
+    int tw = (int)lround(w * k), th = (int)lround(h * k);
+    if (tw > 8192 || th > 8192) { double f = fmin(8192.0 / tw, 8192.0 / th); tw = (int)(tw * f); th = (int)(th * f); }
+    if (fbo && w == game_w && h == game_h && tw == fbo_w && th == fbo_h) return;
     if (!fbo) { glGenFramebuffersEXT(1, &fbo); glGenRenderbuffersEXT(1, &fbo_color); glGenRenderbuffersEXT(1, &fbo_depth); }
     glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, fbo_color);
-    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, w, h);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, tw, th);
     glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, fbo_depth);
-    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_DEPTH24_STENCIL8_EXT, w, h);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_DEPTH24_STENCIL8_EXT, tw, th);
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
     glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_RENDERBUFFER_EXT, fbo_color);
     glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, fbo_depth);
@@ -56,8 +79,10 @@ static void ensure_fbo(void) {
     if (st != GL_FRAMEBUFFER_COMPLETE_EXT) fatal("framebuffer incomplete: %#x", st);
     glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
     glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
-    fbo_w = w; fbo_h = h;
-    LOG("render target %dx%d", w, h);
+    fbo_w = tw; fbo_h = th; game_w = w; game_h = h;
+    apply_vp(); apply_sc();
+    glLineWidth(g_lw * (float)kx());
+    LOG("render target %dx%d for game resolution %dx%d", tw, th, w, h);
 }
 static void save_frame(void);
 
@@ -175,8 +200,9 @@ static void present(void) {
     if (!t0) t0 = now;
     if (++n, now - t0 > 5000000000ull) { TRACE("fps %.1f", n * 1e9 / (now - t0)); LOG_FPS(n * 1e9 / (now - t0)); t0 = now; n = 0; }
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
-    ensure_fbo();
+    ensure_fbo();   /* follows window resizes and game mode changes */
     glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    apply_vp();     /* the window-sized blit changed the viewport */
     glClearColor(cc[0], cc[1], cc[2], cc[3]);
     if (sc) glEnable(GL_SCISSOR_TEST);
 }
@@ -247,13 +273,8 @@ G(glVertex2f, 2, glVertex2f(F(a[0]), F(a[1])))
 G(glVertex3f, 3, glVertex3f(F(a[0]), F(a[1]), F(a[2])))
 G(glBegin, 1, glBegin(a[0]))
 G(glEnd, 0, glEnd())
-G(glScissor, 4, glScissor(a[0], a[1], a[2], a[3]))
-K(xglViewport) {
-    static __thread uint32_t last[4];
-    if (memcmp(last, a, 16)) { memcpy(last, a, 16); LOG("glViewport %d %d %d %d (target %dx%d)", a[0], a[1], a[2], a[3], fbo_w, fbo_h); }
-    glViewport(a[0], a[1], a[2], a[3]);
-    return 0;
-}
+K(xglScissor) { memcpy(g_sc, a, 16); have_sc = true; apply_sc(); return 0; }
+K(xglViewport) { memcpy(g_vp, a, 16); have_vp = true; apply_vp(); return 0; }
 G(glHint, 2, glHint(a[0], a[1]))
 G(glMatrixMode, 1, glMatrixMode(a[0]))
 G(glLoadIdentity, 0, glLoadIdentity())
@@ -288,7 +309,40 @@ static void present_front(void) {
 }
 K(xglFlush) { glFlush(); present_front(); return 0; }
 K(xglFinish) { glFinish(); present_front(); return 0; }
-G(glReadPixels, 7, glReadPixels(a[0], a[1], a[2], a[3], a[4], a[5], P(a[6])))
+/* reads come in game pixels: read the scaled region and sample it back down */
+static int px_bytes(GLenum fmt, GLenum type) {
+    int comps = fmt == GL_RGBA || fmt == GL_BGRA ? 4 : fmt == GL_RGB || fmt == GL_BGR ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2 : 1;
+    switch (type) {
+    case GL_UNSIGNED_BYTE: case GL_BYTE: return comps;
+    case GL_UNSIGNED_SHORT: case GL_SHORT: return 2 * comps;
+    case GL_UNSIGNED_INT: case GL_INT: case GL_FLOAT: return 4 * comps;
+    case GL_UNSIGNED_INT_8_8_8_8: case GL_UNSIGNED_INT_8_8_8_8_REV: return 4;
+    default: return 2;   /* packed 16-bit formats */
+    }
+}
+K(xglReadPixels) {
+    int x = a[0], y = a[1], w = a[2], h = a[3];
+    if (fbo_w == game_w && fbo_h == game_h) { glReadPixels(x, y, w, h, a[4], a[5], P(a[6])); return 0; }
+    int bpp = px_bytes(a[4], a[5]);
+    GLint align = 4; glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    int sx0 = (int)lround(x * kx()), sy0 = (int)lround(y * ky()), sw = (int)lround(w * kx()), sh = (int)lround(h * ky());
+    if (sw <= 0 || sh <= 0 || w <= 0 || h <= 0) return 0;
+    uint8_t *tmp = malloc((size_t)sw * sh * bpp);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(sx0, sy0, sw, sh, a[4], a[5], tmp);
+    glPixelStorei(GL_PACK_ALIGNMENT, align);
+    int stride = (w * bpp + align - 1) / align * align;
+    uint8_t *out = P(a[6]);
+    for (int r = 0; r < h; r++) {
+        int srow = (int)((r + 0.5) * sh / h); if (srow >= sh) srow = sh - 1;
+        for (int col = 0; col < w; col++) {
+            int scol = (int)((col + 0.5) * sw / w); if (scol >= sw) scol = sw - 1;
+            memcpy(out + (size_t)r * stride + col * bpp, tmp + ((size_t)srow * sw + scol) * bpp, bpp);
+        }
+    }
+    free(tmp);
+    return 0;
+}
 G(glEnable, 1, glEnable(a[0]))
 G(glDisable, 1, glDisable(a[0]))
 G(glBindTexture, 2, glBindTexture(a[0], a[1]))
@@ -338,7 +392,7 @@ G(glTexSubImage2D, 9, glTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], 
 G(glDepthMask, 1, glDepthMask(a[0] & 255))
 G(glStencilFunc, 3, glStencilFunc(a[0], a[1], a[2]))
 G(glStencilOp, 3, glStencilOp(a[0], a[1], a[2]))
-G(glLineWidth, 1, glLineWidth(F(a[0])))
+K(xglLineWidth) { g_lw = F(a[0]); glLineWidth(g_lw * (float)kx()); return 0; }
 G(glGenTextures, 2, glGenTextures(a[0], P(a[1])))
 G(glActiveTexture, 1, glActiveTexture(a[0]))
 G(glMultiTexCoord2f, 3, glMultiTexCoord2f(a[0], F(a[1]), F(a[2])))
