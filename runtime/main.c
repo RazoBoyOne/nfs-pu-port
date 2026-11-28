@@ -150,8 +150,11 @@ void rt_cpuid(CPU *c) {
     else if (leaf == 1) { a = 0x633; d = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15); }
     c->r[EAX] = a; c->r[EBX] = b; c->r[ECX] = cc; c->r[EDX] = d;
 }
-void rt_rdtsc(CPU *c) {   /* a 1 GHz time stamp counter */
-    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+/* A 2 GHz time stamp counter: the game derives its detail level from the measured CPU speed, and
+   the community patch caps that measurement at 2000 MHz (nfs5.ini CpuLimit=2000) because faster
+   values overflow its calculations. */
+void rt_rdtsc(CPU *c) {
+    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 2;
     c->r[EAX] = (uint32_t)t; c->r[EDX] = (uint32_t)(t >> 32);
 }
 
