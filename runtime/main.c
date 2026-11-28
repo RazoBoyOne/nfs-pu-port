@@ -28,6 +28,7 @@ extern const GuestFunc GUEST_FUNCS_nfs5dll[];
 extern const unsigned GUEST_FUNCS_nfs5dll_COUNT;
 int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
+char USER_DIR[1024];   /* writable data (saves) outside an app bundle; empty = in the game folder */
 
 #include <SDL3/SDL.h>
 _Thread_local int64_t x87_box[64];      /* exact fild/fistp m64 values (cpu.h) */
@@ -358,7 +359,11 @@ const char *host_path(const char *g, char *out, size_t n) {
     if (!strncasecmp(g, "NFS5", 4) && (g[4] == '\\' || g[4] == '/' || !g[4])) g += 4 + !!g[4];   /* GUEST_ROOT */
     for (; *g && j < sizeof tmp - 1; g++) tmp[j++] = *g == '\\' ? '/' : *g;
     tmp[j] = 0;
-    snprintf(out, n, "%s/%s", GAME_DIR, tmp);
+    /* saves go to the user folder when there is one (app bundle: the bundle stays unmodified) */
+    if (USER_DIR[0] && !strncasecmp(tmp, "SaveData", 8) && (tmp[8] == '/' || !tmp[8]))
+        snprintf(out, n, "%s/SaveData%s", USER_DIR, tmp + 8);
+    else
+        snprintf(out, n, "%s/%s", GAME_DIR, tmp);
     return out;
 }
 
@@ -529,6 +534,24 @@ int main(int argc, char **argv) {
     }
     if (!realpath(dir, GAME_DIR)) fatal("Game folder not found (%s). Rebuild the app next to the game files.", dir);
     snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s/SaveData", GAME_DIR);
+    /* game inside an app bundle (or NFS_USERDIR set): saves live in ~/Library/Application Support/NFS Porsche,
+       seeded once from the bundled SaveData */
+    {
+        const char *ud = getenv("NFS_USERDIR");
+        if (ud) snprintf(USER_DIR, sizeof USER_DIR, "%s", ud);
+        else if (strstr(GAME_DIR, ".app/Contents/Resources/") && getenv("HOME"))
+            snprintf(USER_DIR, sizeof USER_DIR, "%s/Library/Application Support/NFS Porsche", getenv("HOME"));
+        if (USER_DIR[0]) {
+            char sd[1100]; snprintf(sd, sizeof sd, "%s/SaveData", USER_DIR);
+            struct stat st;
+            if (stat(sd, &st)) {
+                char cmd[3300];
+                snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cp -R '%s/SaveData' '%s/'", USER_DIR, GAME_DIR, USER_DIR);
+                if (system(cmd)) fatal("Cannot create the save folder %s", sd);
+            }
+            snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s", sd);
+        }
+    }
 
     MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (MEM == MAP_FAILED) fatal("cannot reserve 4 GB guest space");

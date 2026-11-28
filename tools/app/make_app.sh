@@ -1,6 +1,10 @@
 #!/bin/sh
-# Package build/nfspu as "NFS Porsche.app" (in build/). The game files stay in the user's folder:
-# the bundle links to it (Resources/game). Never distribute an app with the game copied inside.
+# Package build/nfspu as "NFS Porsche.app" (in build/).
+#   make_app.sh               the bundle links to the game folder (Resources/game -> NFS PU/...)
+#   make_app.sh --standalone  the game files are copied inside: one self-contained app to move to
+#                             another Mac (Apple silicon). Saves then live in
+#                             ~/Library/Application Support/NFS Porsche (seeded from the bundled SaveData).
+# The game files are EA's: an app with them inside is for personal use only, never distribute it.
 set -e
 cd "$(dirname "$0")/../.."
 APP="build/NFS Porsche.app"
@@ -12,7 +16,11 @@ cp "$SDL" "$APP/Contents/Frameworks/"
 install_name_tool -change "$SDL" @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/nfspu"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/nfspu" 2>/dev/null || true
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
-ln -s "$GAME" "$APP/Contents/Resources/game"
+if [ "$1" = "--standalone" ]; then
+  ditto "$GAME" "$APP/Contents/Resources/game"
+else
+  ln -s "$GAME" "$APP/Contents/Resources/game"
+fi
 # icon
 ICONSET=build/AppIcon.iconset; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 # your own picture (build/icon_source/icon.png, square) wins over the generated tachometer
@@ -42,4 +50,4 @@ cat > "$APP/Contents/Info.plist" <<P
 </dict></plist>
 P
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
-echo "built $APP"
+echo "built $APP ($(du -sh "$APP" | cut -f1))"
