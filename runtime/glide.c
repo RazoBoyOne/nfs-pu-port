@@ -327,9 +327,15 @@ static void begin_draw(void) { gl_setup(); if (dirty) { glUseProgram(prog); appl
 static int drawlog_frame = -2, swap_count;
 static FILE *drawlog;
 static void drawlog_tri(uint32_t v0, uint32_t v1, uint32_t v2) {
-    if (drawlog_frame == -2) { const char *e = getenv("NFS_DRAWLOG"); drawlog_frame = e ? atoi(e) : -1; }
-    if (swap_count != drawlog_frame) { if (drawlog && swap_count > drawlog_frame) { fclose(drawlog); drawlog = NULL; drawlog_frame = -1; } return; }
-    if (!drawlog) { const char *f = getenv("NFS_DRAWLOG_FILE"); drawlog = fopen(f ? f : "/tmp/nfs_drawlog.txt", "w"); if (!drawlog) { drawlog_frame = -1; return; } }
+    /* NFS_DRAWLOG=<first frame>[,<every>,<count>]: one log file per frame, <file>.<frame> */
+    static int every = 1, count = 1, done_frames, open_frame = -1;
+    if (drawlog_frame == -2) { const char *e = getenv("NFS_DRAWLOG"); drawlog_frame = e ? atoi(e) : -1;
+                               if (e && sscanf(e, "%*d,%d,%d", &every, &count) < 2) { every = 1; count = 1; } if (every < 1) every = 1; }
+    if (drawlog_frame < 0) return;
+    if (drawlog && open_frame != swap_count) { fclose(drawlog); drawlog = NULL; if (++done_frames >= count) { drawlog_frame = -1; return; } }
+    if (swap_count < drawlog_frame || (swap_count - drawlog_frame) % every) return;
+    if (!drawlog) { const char *f = getenv("NFS_DRAWLOG_FILE"); char path[1200]; snprintf(path, sizeof path, "%s.%05d", f ? f : "/tmp/nfs_drawlog", swap_count);
+                    drawlog = fopen(path, "w"); open_frame = swap_count; if (!drawlog) { drawlog_frame = -1; return; } }
     uint32_t v[3] = {v0, v1, v2}; float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     for (int i = 0; i < 3; i++) { float x = rdf(v[i] + off_xy), y = rdf(v[i] + off_xy + 4); x0 = fminf(x0, x); x1 = fmaxf(x1, x); y0 = fminf(y0, y); y1 = fmaxf(y1, y); }
     fprintf(drawlog, "box %.0f,%.0f-%.0f,%.0f", x0, y0, x1, y1);
@@ -515,9 +521,11 @@ K(grBufferClear) {   /* (color ARGB, alpha, depth) */
     glClear(GL_COLOR_BUFFER_BIT | (depth_mode ? GL_DEPTH_BUFFER_BIT : 0));
     return 0;
 }
+__attribute__((weak)) void cov_frame(int n) { (void)n; }   /* tools/cov: coverage build overrides it */
 K(grBufferSwap) {
     gl_setup();
     swap_count++;
+    cov_frame(swap_count);
     glUseProgram(0);
     glDisable(GL_SCISSOR_TEST);
     glide_gl_present();
