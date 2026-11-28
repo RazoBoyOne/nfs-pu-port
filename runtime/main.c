@@ -1,0 +1,395 @@
+/* Loader, thunks, dispatch, threads/TEB, guest heap, handles. */
+#include "rt.h"
+#include "functable.h"
+#include <pthread.h>
+#include <stdarg.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <libgen.h>
+#include <mach-o/dyld.h>
+
+uint8_t *MEM;
+int rt_trace;
+char GAME_DIR[1024], SAVE_DIR[1024];
+
+void fatal(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    fprintf(stderr, "FATAL: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    va_end(ap);
+    fflush(stderr);
+    _exit(1);
+}
+
+/* ---------------- thunks ---------------- */
+static Import thunks[THUNK_MAX];
+static unsigned nthunks;
+static pthread_mutex_t thunk_lock = PTHREAD_MUTEX_INITIALIZER;
+#define MAX_TABLE 1024
+static Import impls[MAX_TABLE];
+static int nimpls;
+
+void register_imports(const Import *t, int n) {
+    for (int i = 0; i < n; i++) {
+        if (nimpls == MAX_TABLE) fatal("too many imports");
+        impls[nimpls++] = t[i];
+    }
+}
+
+uint32_t thunk_new(const char *dll, const char *name, HostFn fn, int nargs, bool cdecl_) {
+    pthread_mutex_lock(&thunk_lock);
+    if (nthunks == THUNK_MAX) fatal("out of thunks");
+    unsigned i = nthunks++;
+    thunks[i] = (Import){dll, name, fn, nargs, cdecl_};
+    pthread_mutex_unlock(&thunk_lock);
+    return THUNK_BASE + 16 * i;
+}
+
+/* "KERNEL32.dll" and "kernel32" name the same DLL */
+static bool same_dll(const char *a, const char *b) {
+    size_t la = strcspn(a, "."), lb = strcspn(b, ".");
+    return la == lb && !strncasecmp(a, b, la);
+}
+static const Import *find_impl(const char *dll, const char *name) {
+    for (int i = 0; i < nimpls; i++)
+        if (!strcmp(impls[i].name, name) && (!dll || same_dll(impls[i].dll, dll)))
+            return &impls[i];
+    return NULL;
+}
+
+uint32_t thunk_for(const char *dll, const char *name) {
+    const Import *im = find_impl(dll, name);
+    return im ? thunk_new(im->dll, im->name, im->fn, im->nargs, im->cdecl_) : 0;
+}
+
+static void call_thunk(CPU *c, uint32_t target) {
+    uint32_t i = (target - THUNK_BASE) / 16;
+    if ((target & 15) || i >= nthunks) fatal("bad thunk address %#x", target);
+    const Import *im = &thunks[i];
+    uint32_t esp = c->r[ESP];
+    uint32_t ret = rd32(esp);
+    if (!im->fn) fatal("unimplemented import %s!%s (called from %#x)", im->dll, im->name, ret);
+    TRACE("-> %s(%x %x %x %x) from %#x", im->name, rd32(esp + 4), rd32(esp + 8), rd32(esp + 12), rd32(esp + 16), ret);
+    uint32_t v = im->fn(c, (const uint32_t *)(MEM + esp + 4));
+    c->r[EAX] = v;
+    c->ret_to = ret;
+    c->r[ESP] = esp + 4 + (im->cdecl_ ? 0 : 4 * im->nargs);
+}
+
+/* ---------------- COM ---------------- */
+static void *com_ptrs[65536];
+static uint32_t ncom = 1;
+uint32_t com_vtbl(const char *iface, const ComM *m, int n) {
+    uint32_t v = host_alloc(4 * n);
+    for (int i = 0; i < n; i++) {
+        char *nm = malloc(strlen(iface) + strlen(m[i].name) + 3);
+        sprintf(nm, "%s::%s", iface, m[i].name);
+        wr32(v + 4 * i, thunk_new(iface, nm, m[i].fn, m[i].nargs, false));
+    }
+    return v;
+}
+uint32_t com_new(uint32_t vtbl, void *host) {
+    pthread_mutex_lock(&thunk_lock);
+    if (ncom == 65536) fatal("too many COM objects");
+    uint32_t id = ncom++;
+    com_ptrs[id] = host;
+    pthread_mutex_unlock(&thunk_lock);
+    uint32_t o = gheap_alloc(16, true);
+    wr32(o, vtbl); wr32(o + 4, id);
+    return o;
+}
+void *com_host(uint32_t obj) {
+    uint32_t id = rd32(obj + 4);
+    if (!id || id >= ncom) fatal("bad COM object %#x", obj);
+    return com_ptrs[id];
+}
+
+/* ---------------- guest calls ---------------- */
+void dispatch(CPU *c, uint32_t t) {
+    if (t >= THUNK_BASE && t < THUNK_BASE + 16 * THUNK_MAX) { call_thunk(c, t); return; }
+    void (*f)(CPU *) = guest_func_lookup(t);
+    if (!f) fatal("call/jump to unknown guest address %#x (return address %#x)", t, rd32(c->r[ESP]));
+    f(c);
+}
+
+uint32_t call_guest(CPU *c, uint32_t addr, int nargs, const uint32_t *args) {
+    uint32_t esp = c->r[ESP];
+    for (int i = nargs - 1; i >= 0; i--) push32(c, args[i]);
+    push32(c, CALLBACK_RA);
+    dispatch(c, addr);
+    if (c->ret_to != CALLBACK_RA) fatal("callback %#x returned to %#x", addr, c->ret_to);
+    c->r[ESP] = esp;
+    return c->r[EAX];
+}
+
+void guest_abort(CPU *c, uint32_t eip, const char *why) {
+    fatal("guest abort at %#x: %s", eip, why);
+}
+void ret_mismatch(CPU *c, uint32_t expected) {
+    fatal("ret to %#x, expected %#x (non-standard control flow: SEH/longjmp?)", c->ret_to, expected);
+}
+
+/* A Pentium Pro class CPU: FPU, TSC, CX8, CMOV; no MMX/SSE/3DNow (not lifted). */
+void rt_cpuid(CPU *c) {
+    uint32_t leaf = c->r[EAX];
+    uint32_t a = 0, b = 0, cc = 0, d = 0;
+    if (leaf == 0) { a = 1; b = 0x756e6547; d = 0x49656e69; cc = 0x6c65746e; }   /* GenuineIntel */
+    else if (leaf == 1) { a = 0x633; d = (1u << 0) | (1u << 4) | (1u << 8) | (1u << 15); }
+    c->r[EAX] = a; c->r[EBX] = b; c->r[ECX] = cc; c->r[EDX] = d;
+}
+void rt_rdtsc(CPU *c) {   /* a 1 GHz time stamp counter */
+    uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    c->r[EAX] = (uint32_t)t; c->r[EDX] = (uint32_t)(t >> 32);
+}
+
+/* ---------------- runtime-owned guest memory ---------------- */
+static uint32_t hostdata_top = HOSTDATA;
+static pthread_mutex_t hd_lock = PTHREAD_MUTEX_INITIALIZER;
+uint32_t host_alloc(uint32_t size) {
+    pthread_mutex_lock(&hd_lock);
+    uint32_t p = hostdata_top;
+    hostdata_top = (hostdata_top + size + 15) & ~15u;
+    if (hostdata_top > TEB_BASE) fatal("host data area full");
+    pthread_mutex_unlock(&hd_lock);
+    return p;
+}
+uint32_t host_strdup(const char *s) {
+    uint32_t p = host_alloc(strlen(s) + 1);
+    strcpy((char *)MEM + p, s);
+    return p;
+}
+
+/* ---------------- guest heap: size-class free lists + bump ---------------- */
+#define HDR 16u
+#define NCLASS 4096u        /* exact classes of 16 bytes up to 64 KB */
+static uint32_t heap_top = HEAP_LO;
+static uint32_t freelist[NCLASS];
+static uint32_t bigfree;     /* singly linked list of freed blocks > 64 KB */
+static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
+#define HMAGIC 0x48ea9001u
+
+uint32_t gheap_alloc(uint32_t size, bool zero) {
+    uint32_t need = (size + 15) & ~15u;
+    if (need == 0) need = 16;
+    uint32_t p = 0;
+    pthread_mutex_lock(&heap_lock);
+    if (need / 16 < NCLASS) {
+        uint32_t k = need / 16;
+        if (freelist[k]) { p = freelist[k]; freelist[k] = rd32(p); }
+    } else {
+        uint32_t *prev = &bigfree;
+        for (uint32_t b = bigfree; b; prev = (uint32_t *)(MEM + b), b = rd32(b))
+            if (rd32(b - HDR) >= need && rd32(b - HDR) <= need + need / 4) { *prev = rd32(b); p = b; break; }
+    }
+    if (!p) {
+        p = heap_top + HDR;
+        heap_top = p + need;
+        if (heap_top > HEAP_HI) fatal("guest heap exhausted");
+        wr32(p - HDR, need);
+    }
+    wr32(p - HDR + 4, HMAGIC);
+    wr32(p - HDR + 8, size);
+    pthread_mutex_unlock(&heap_lock);
+    if (zero) memset(MEM + p, 0, rd32(p - HDR));
+    return p;
+}
+void gheap_free(uint32_t p) {
+    if (!p) return;
+    pthread_mutex_lock(&heap_lock);
+    if (rd32(p - HDR + 4) != HMAGIC) fatal("free of a non-heap pointer %#x", p);
+    wr32(p - HDR + 4, 0);
+    uint32_t cap = rd32(p - HDR);
+    if (cap / 16 < NCLASS) { wr32(p, freelist[cap / 16]); freelist[cap / 16] = p; }
+    else { wr32(p, bigfree); bigfree = p; }
+    pthread_mutex_unlock(&heap_lock);
+}
+uint32_t gheap_size(uint32_t p) { return rd32(p - HDR + 8); }
+uint32_t gheap_realloc(uint32_t p, uint32_t size, bool zero) {
+    if (!p) return gheap_alloc(size, zero);
+    if (rd32(p - HDR + 4) != HMAGIC) fatal("realloc of a non-heap pointer %#x", p);
+    uint32_t old = gheap_size(p);
+    if (size <= rd32(p - HDR)) {
+        if (zero && size > old) memset(MEM + p + old, 0, size - old);
+        wr32(p - HDR + 8, size);
+        return p;
+    }
+    uint32_t q = gheap_alloc(size, zero);
+    memcpy(MEM + q, MEM + p, old < size ? old : size);
+    gheap_free(p);
+    return q;
+}
+
+/* ---------------- VirtualAlloc: 64 KB granular regions ---------------- */
+typedef struct VRegion { uint32_t addr, size; bool used; } VRegion;
+static VRegion vregs[8192];
+static int nvregs;
+static uint32_t vtop = VALLOC_LO;
+static pthread_mutex_t v_lock = PTHREAD_MUTEX_INITIALIZER;
+
+uint32_t gvalloc(uint32_t addr, uint32_t size) {
+    pthread_mutex_lock(&v_lock);
+    uint32_t r = 0;
+    if (addr) {    /* commit inside an existing reservation, or a fixed address in free space */
+        for (int i = 0; i < nvregs; i++)
+            if (vregs[i].used && addr >= vregs[i].addr && addr + size <= vregs[i].addr + vregs[i].size) { r = addr; goto out; }
+        if (addr >= vtop || addr < VALLOC_LO) { r = 0; goto out; }
+    }
+    size = (size + 0xffff) & ~0xffffu;
+    for (int i = 0; i < nvregs; i++)
+        if (!vregs[i].used && vregs[i].size == size) {
+            vregs[i].used = true; r = vregs[i].addr;
+            memset(MEM + r, 0, size);
+            goto out;
+        }
+    if (vtop + size > VALLOC_HI || nvregs == 8192) fatal("VirtualAlloc space exhausted");
+    r = vtop; vtop += size;
+    vregs[nvregs++] = (VRegion){r, size, true};
+out:
+    pthread_mutex_unlock(&v_lock);
+    return r;
+}
+void gvfree(uint32_t addr) {
+    pthread_mutex_lock(&v_lock);
+    for (int i = 0; i < nvregs; i++)
+        if (vregs[i].used && vregs[i].addr == addr) vregs[i].used = false;
+    pthread_mutex_unlock(&v_lock);
+}
+
+/* ---------------- handles ---------------- */
+#define NHANDLES 4096
+static Handle handles[NHANDLES];
+static pthread_mutex_t h_lock = PTHREAD_MUTEX_INITIALIZER;
+uint32_t handle_new(int kind, void *p) {
+    pthread_mutex_lock(&h_lock);
+    for (int i = 1; i < NHANDLES; i++)
+        if (handles[i].kind == H_FREE) {
+            handles[i] = (Handle){kind, p};
+            pthread_mutex_unlock(&h_lock);
+            return 0x1000 + 4 * i;
+        }
+    fatal("out of handles");
+}
+Handle *handle_get(uint32_t h) {
+    uint32_t i = (h - 0x1000) / 4;
+    if (h < 0x1000 || (h & 3) || i >= NHANDLES || handles[i].kind == H_FREE) return NULL;
+    return &handles[i];
+}
+void handle_free(uint32_t h) {
+    Handle *x = handle_get(h);
+    if (x) x->kind = H_FREE;
+}
+
+/* ---------------- paths ---------------- */
+const char *host_path(const char *g, char *out, size_t n) {
+    char tmp[1024];
+    size_t j = 0;
+    if (((g[0] | 32) >= 'a' && (g[0] | 32) <= 'z') && g[1] == ':') g += 2;   /* drop the drive letter */
+    while (*g == '\\' || *g == '/') g++;                                    /* absolute -> game dir */
+    if (g[0] == '.' && (g[1] == '\\' || g[1] == '/')) g += 2;
+    if (!strncasecmp(g, "NFS5", 4) && (g[4] == '\\' || g[4] == '/' || !g[4])) g += 4 + !!g[4];   /* GUEST_ROOT */
+    for (; *g && j < sizeof tmp - 1; g++) tmp[j++] = *g == '\\' ? '/' : *g;
+    tmp[j] = 0;
+    snprintf(out, n, "%s/%s", GAME_DIR, tmp);
+    return out;
+}
+
+/* ---------------- threads ---------------- */
+__thread CPU *tls_cpu;
+static __thread uint32_t tls_last_error;
+CPU *cur_cpu(void) { return tls_cpu; }
+void set_last_error(uint32_t e) { tls_last_error = e; }
+uint32_t get_last_error(void) { return tls_last_error; }
+
+static uint32_t teb_next = TEB_BASE, peb;
+static pthread_mutex_t teb_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t next_tid = 0x100;
+
+uint32_t new_teb(uint32_t stack_lo, uint32_t stack_hi, uint32_t *tid) {
+    pthread_mutex_lock(&teb_lock);
+    uint32_t t = teb_next; teb_next += 0x1000;
+    *tid = next_tid += 4;
+    pthread_mutex_unlock(&teb_lock);
+    if (teb_next > 0x7fff0000u) fatal("too many threads");
+    memset(MEM + t, 0, 0x1000);
+    wr32(t + 0x00, 0xffffffff);   /* SEH chain end */
+    wr32(t + 0x04, stack_hi);
+    wr32(t + 0x08, stack_lo);
+    wr32(t + 0x18, t);            /* self */
+    wr32(t + 0x20, 0x42);         /* process id */
+    wr32(t + 0x24, *tid);
+    wr32(t + 0x2c, t + 0xe10);    /* TLS slots */
+    wr32(t + 0x30, peb);
+    return t;
+}
+
+/* ---------------- loader ---------------- */
+static void load_image(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) fatal("cannot open %s", path);
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc(n);
+    if (fread(b, 1, n, f) != (size_t)n) fatal("read %s", path);
+    fclose(f);
+    uint32_t pe = *(uint32_t *)(b + 0x3c);
+    if (memcmp(b + pe, "PE\0\0", 4)) fatal("not a PE file");
+    uint16_t nsec = *(uint16_t *)(b + pe + 6), optsz = *(uint16_t *)(b + pe + 20);
+    uint8_t *opt = b + pe + 24;
+    uint32_t base = *(uint32_t *)(opt + 28), hdrs = *(uint32_t *)(opt + 60);
+    if (base != IMAGE_BASE) fatal("unexpected image base %#x", base);
+    memcpy(MEM + base, b, hdrs);
+    uint8_t *sec = opt + optsz;
+    for (int i = 0; i < nsec; i++, sec += 40) {
+        uint32_t va = *(uint32_t *)(sec + 12), raw = *(uint32_t *)(sec + 16), off = *(uint32_t *)(sec + 20);
+        memcpy(MEM + base + va, b + off, raw);
+    }
+    /* imports: every IAT slot gets a thunk (unimplemented ones abort with their name) */
+    uint32_t imp = *(uint32_t *)(opt + 104);
+    int total = 0, missing = 0;
+    for (uint32_t d = base + imp; rd32(d + 12); d += 20) {
+        const char *dll = gstr(base + rd32(d + 12));
+        uint32_t ilt = rd32(d) ? rd32(d) : rd32(d + 16), iat = rd32(d + 16);
+        for (int k = 0; rd32(base + ilt + 4 * k); k++) {
+            uint32_t e = rd32(base + ilt + 4 * k);
+            char nm[64];
+            if (e & 0x80000000u) snprintf(nm, sizeof nm, "#%u", e & 0xffff);
+            else snprintf(nm, sizeof nm, "%s", gstr(base + e + 2));
+            uint32_t t = thunk_for(dll, nm);
+            if (!t) { t = thunk_new(strdup(dll), strdup(nm), NULL, 0, false); missing++; TRACE("missing import %s!%s", dll, nm); }
+            wr32(base + iat + 4 * k, t);
+            total++;
+        }
+    }
+    LOG("loaded %s: %d imports, %d not implemented yet", path, total, missing);
+    free(b);
+}
+
+int main(int argc, char **argv) {
+    rt_trace = getenv("NFS_TRACE") != NULL;
+    /* game directory: argument, $NFSPU_DIR, or ../Resources/game next to the binary */
+    const char *dir = argc > 1 ? argv[1] : getenv("NFSPU_DIR");
+    char exe[1024]; uint32_t sz = sizeof exe;
+    if (!dir) {
+        static char d[1024];
+        _NSGetExecutablePath(exe, &sz);
+        snprintf(d, sizeof d, "%s/../Resources/game", dirname(exe));
+        dir = d;
+    }
+    if (!realpath(dir, GAME_DIR)) fatal("game directory %s not found", dir);
+    snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s/SaveData", GAME_DIR);
+
+    MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (MEM == MAP_FAILED) fatal("cannot reserve 4 GB guest space");
+    peb = host_alloc(0x1000);
+
+    kernel32_init(); user32_init(); misc_init(); registry_init(); dinput_init(); ddraw_init(); dsound_init();
+    char path[1100];
+    snprintf(path, sizeof path, "%s/Porsche.exe", GAME_DIR);
+    load_image(path);
+
+    uint32_t entry = IMAGE_BASE + rd32(IMAGE_BASE + rd32(IMAGE_BASE + 0x3c) + 24 + 16);
+    host_video_init();
+    run_main_thread(entry);
+    host_event_loop();   /* ExitProcess ends the program */
+}
