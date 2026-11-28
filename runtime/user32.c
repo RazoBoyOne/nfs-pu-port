@@ -138,20 +138,23 @@ static void vpad_press(int button);
 /* debug: NFS_INJECT=1 feeds scripted input after the menu is up (mouse moves, clicks, keys) */
 static void inject(uint64_t ms) {
     static int step;
+    static float last_x, last_y;
     static const struct { uint64_t at; int kind, a, b; } script[] = {
-        {20000, 0, 400, 300}, {20500, 0, 600, 500}, {21000, 0, 640, 700}, {22000, 1, 1, 0}, {22200, 1, 0, 0},
-        {24000, 2, SDL_SCANCODE_DOWN, 0}, {25000, 2, SDL_SCANCODE_DOWN, 0}, {26000, 2, SDL_SCANCODE_RETURN, 0},
-        {28000, 3, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0}, {29000, 3, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0}, {30000, 3, SDL_GAMEPAD_BUTTON_SOUTH, 0},
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
+        {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
+        {31000, 0, 623, 819}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* RACE */
+        {60000, 2, SDL_SCANCODE_UP, 0},
     };
     if (step >= (int)(sizeof script / sizeof *script) || ms < script[step].at) return;
     SDL_Event e = {0};
     SDL_Window *w = nwins ? wins[0].sdl : NULL;
     SDL_WindowID id = w ? SDL_GetWindowID(w) : 0;
     switch (script[step].kind) {
-    case 0: e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.x = script[step].a; e.motion.y = script[step].b;
+    case 0: last_x = script[step].a; last_y = script[step].b; e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.x = script[step].a; e.motion.y = script[step].b;
             e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break;
     case 1: e.type = script[step].a ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP; e.button.windowID = id;
-            e.button.button = SDL_BUTTON_LEFT; e.button.down = script[step].a; e.button.x = 640; e.button.y = 700; SDL_PushEvent(&e); break;
+            e.button.button = SDL_BUTTON_LEFT; e.button.down = script[step].a; e.button.x = last_x; e.button.y = last_y; SDL_PushEvent(&e); break;
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
     case 3: vpad_press(script[step].a); break;

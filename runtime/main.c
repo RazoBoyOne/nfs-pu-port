@@ -352,6 +352,27 @@ uint32_t new_teb(uint32_t stack_lo, uint32_t stack_hi, uint32_t *tid) {
 }
 
 /* ---------------- loader ---------------- */
+/* host crashes (a fault in recompiled code or the runtime): log where, tell the player */
+#include <signal.h>
+static void on_crash(int sig, siginfo_t *si, void *uc) {
+    char m[256];
+    long off = (long)((uint8_t *)si->si_addr - MEM);
+    CPU *c = tls_cpu;
+    int n = snprintf(m, sizeof m, "FATAL: signal %d at host address %p (guest %#lx), thread %#x, guest esp %#x\n",
+                     sig, si->si_addr, (off >= 0 && off < (1L << 32)) ? off : -1L,
+                     c && c->fs_base ? rd32(c->fs_base + 0x24) : 0, c ? c->r[ESP] : 0);
+    write(2, m, n);
+    signal(sig, SIG_DFL);   /* let macOS write its crash report too */
+}
+static void install_crash_handler(void) {
+    static uint8_t alt[1 << 16];
+    stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
+    sigaltstack(&ss, 0);
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_crash; sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGABRT, &sa, 0);
+}
+
 uint32_t load_pe(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) fatal("cannot open %s", path);
@@ -421,11 +442,16 @@ void pe_attach(CPU *c, uint32_t base) {
 
 int main(int argc, char **argv) {
     rt_trace = getenv("NFS_TRACE") != NULL;
+    install_crash_handler();
     /* everything the runtime and game print also goes to ~/Library/Logs/nfspu.log */
-    if (!isatty(2) || getenv("NFS_LOGFILE")) {
+    if (!isatty(2) || getenv("NFS_LOGFILE")) {   /* appended; each run starts with a header */
         char lp[1024]; snprintf(lp, sizeof lp, "%s/Library/Logs/nfspu.log", getenv("HOME") ?: ".");
-        FILE *lf = fopen(lp, "w");
-        if (lf) { dup2(fileno(lf), 2); dup2(fileno(lf), 1); setvbuf(stderr, NULL, _IONBF, 0); }
+        FILE *lf = fopen(lp, "a");
+        if (lf) {
+            dup2(fileno(lf), 2); dup2(fileno(lf), 1); setvbuf(stderr, NULL, _IONBF, 0);
+            time_t now = time(NULL);
+            fprintf(stderr, "\n===== nfspu run %s", ctime(&now));
+        }
     }
     /* game directory: argument, $NFSPU_DIR, or ../Resources/game next to the binary */
     const char *dir = argc > 1 ? argv[1] : getenv("NFSPU_DIR");

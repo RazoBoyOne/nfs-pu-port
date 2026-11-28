@@ -85,6 +85,7 @@ static void ensure_fbo(void) {
     LOG("render target %dx%d for game resolution %dx%d", tw, th, w, h);
 }
 static void save_frame(void);
+static int vsync_interval(void);
 
 /* ---- performance HUD (default on; NFS_HUD=0 disables, Cmd+J toggles): FPS and a frame-time graph ---- */
 volatile int hud_on = -1;
@@ -113,6 +114,16 @@ static void hud_text(float x, float y, float px, const char *t) {
 static void hud_draw(int ww, int wh, float frame_ms) {
     if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = !(e && *e == '0'); glyphs_init(); }
     ft_hist[ft_pos++ % 240] = frame_ms;
+    if (getenv("NFS_FPS")) {   /* debug: every 240 frames, average / worst frame and hitch count */
+        static float mx; static int hitches;
+        if (frame_ms > mx) mx = frame_ms;
+        if (frame_ms > 25) hitches++;
+        if (ft_pos % 240 == 0) {
+            float av = 0; for (int i = 0; i < 240; i++) av += ft_hist[i];
+            LOG("frames: avg %.1f ms, worst %.1f ms, >25ms: %d", av / 240, mx, hitches);
+            mx = 0; hitches = 0;
+        }
+    }
     if (!hud_on) return;
     float avg = 0; int n = ft_pos < 240 ? ft_pos : 240;
     for (int i = 0; i < n; i++) avg += ft_hist[i];
@@ -214,7 +225,7 @@ K(wglMakeCurrent) {
         const char *v = (const char *)glGetString(GL_VERSION);
         TRACE("wglMakeCurrent: GL %s on %s", v ? v : "?", (const char *)glGetString(GL_RENDERER));
         ensure_fbo();
-        SDL_GL_SetSwapInterval(0);
+        SDL_GL_SetSwapInterval(vsync_interval());
     }
     return 1;
 }
@@ -243,7 +254,9 @@ static void save_frame(void) {
     free(px);
 }
 K(wglSwapBuffers) { present(); return 1; }
-K(wglSwapIntervalEXT) { return SDL_GL_SetSwapInterval(0); }   /* never block: the game paces itself */
+/* vsync on by default (even frame pacing on 60/120 Hz displays); NFS_VSYNC=0 turns it off */
+static int vsync_interval(void) { const char *e = getenv("NFS_VSYNC"); return e && *e == '0' ? 0 : 1; }
+K(wglSwapIntervalEXT) { return SDL_GL_SetSwapInterval(vsync_interval()); }
 static uint32_t ext_str;
 K(wglGetExtensionsStringEXT) { if (!ext_str) ext_str = host_strdup("WGL_EXT_swap_control"); return ext_str; }
 K(wglGetExtensionsStringARB) { if (!ext_str) ext_str = host_strdup("WGL_EXT_swap_control"); return ext_str; }
@@ -387,7 +400,16 @@ K(xglTexParameteri) {
 }
 G(glTexEnvi, 3, glTexEnvi(a[0], a[1], a[2]))
 G(glTexEnvf, 3, glTexEnvf(a[0], a[1], F(a[2])))
-G(glTexImage2D, 9, glTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8])))
+/* anisotropic filtering (16x) on every texture: sharp textures at grazing angles */
+K(xglTexImage2D) {
+    glTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8]));
+    if (a[1] == 0 && filtering_enabled()) {
+        static __thread GLfloat maxa = -1;
+        if (maxa < 0) { maxa = 1; glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxa); if (maxa > 16) maxa = 16; }
+        glTexParameterf(a[0], GL_TEXTURE_MAX_ANISOTROPY_EXT, maxa);
+    }
+    return 0;
+}
 G(glTexSubImage2D, 9, glTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8])))
 G(glDepthMask, 1, glDepthMask(a[0] & 255))
 G(glStencilFunc, 3, glStencilFunc(a[0], a[1], a[2]))
