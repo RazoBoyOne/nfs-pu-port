@@ -35,8 +35,8 @@ static void on_signal(int s, siginfo_t *si, void *ctx) {
         if (s == SIGALRM) return;            /* late timer tick after the call ended: ignore */
         /* a host crash outside guest code: exit quietly (no system crash dialog);
            the supervisor records it as a failure of the current function */
-        static const char m[] = "FATAL host signal outside guest call\n";
-        write(2, m, sizeof m - 1);
+        char m[96]; int n = snprintf(m, sizeof m, "FATAL host signal %d outside guest call, addr %p\n", s, si->si_addr);
+        write(2, m, n);
         _exit(70);
     }
     if (s != SIGALRM) {

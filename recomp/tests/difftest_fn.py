@@ -79,6 +79,8 @@ dirty = set()
 def new_uc():
     """Fresh emulator per trial: zeroed 4 GB, image, GDT for fs."""
     global uc
+    if uc is not None:
+        uc._Uc__finalizer()              # free the previous 4 GB instance now, not at GC time
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     for i in range(4):
         uc.mem_map(i << 30, 1 << 30, UC_PROT_ALL)
@@ -212,14 +214,13 @@ def main():
     order = list(funcs)
     rng.shuffle(order)
     if MAXF: order = order[:MAXF]
+    if os.environ.get('FNONLY'): order = [int(x, 16) for x in os.environ['FNONLY'].split(',')]
     start = int(os.environ.get('FNSTART', '0'))
     progress = os.environ.get('FNPROGRESS')
     t0 = time.time()
     for fi, entry in enumerate(order):
         if fi < start:
             continue
-        if progress:
-            open(progress, 'w').write(f"{fi} {entry:#x}")
         rng.seed(SEED * 1000003 + entry)      # per-function inputs: reproducible after a restart
         for t in range(TRIALS):
             regs = [rand_dword() for _ in range(8)]
@@ -230,7 +231,9 @@ def main():
             stack = bytes(stack)
             scratch = make_buf()
             if os.environ.get("FNTRACE"): print(f"run {entry:#x} t{t} ref", flush=True)
+            if progress: open(progress, 'w').write(f"{fi} {entry:#x} ref {t}")
             ref, info = run_ref(entry, regs, scratch, stack)
+            if progress: open(progress, 'w').write(f"{fi} {entry:#x} ours {t}")
             if os.environ.get("FNTRACE"): print(f"   ref={ref} {info} -> ours", flush=True)
             c = setup_ours(regs, scratch, stack)
             r = T.t_call(entry, ctypes.byref(c), 3000)

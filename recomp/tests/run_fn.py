@@ -6,7 +6,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:6] + [sys.argv[6] if len(sys.argv) > 6 else '99']
 limit = int(sys.argv[7]) if len(sys.argv) > 7 else 60
 prog = os.path.join(os.path.dirname(args[2]), 'fn_progress.txt')
-stats, fails, hung, matched = collections.Counter(), {}, [], set()
+stats, fails, hung, ref_crash, matched = collections.Counter(), {}, [], [], set()
 start = 0
 while True:
     env = dict(os.environ, FNSTART=str(start), FNPROGRESS=prog)
@@ -30,9 +30,13 @@ while True:
         break
     # hung: record and resume after it (partial stats of this chunk are lost but re-counted? no: re-run from the next function)
     last_progress = open(prog).read() if os.path.exists(prog) else last_progress
-    idx, fn = last_progress.split()
+    idx, fn, phase, _ = last_progress.split()
     if killed:
         hung.append(fn)
+    elif phase == 'ref':
+        # Unicorn itself crashed (a host SIGBUS inside the emulator): this function cannot be checked
+        ref_crash.append(fn)
+        print(f"reference emulator crashed on {fn}", flush=True)
     else:
         # the test process died: a host crash in our code or in the reference emulator
         fails[fn] = f"test process crashed (exit {p.returncode}) while running this function"
@@ -54,6 +58,7 @@ while True:
 print(f"functions with >=1 matching trial: {len(matched)}")
 print("trials:", dict(stats))
 print("reference hangs (skipped):", hung)
+print("reference emulator crashes (skipped):", ref_crash)
 for f, why in sorted(fails.items())[:100]:
     print(f"FAIL {f}: {why}")
 print("RESULT:", "ALL PASS" if not fails else f"{len(fails)} failing functions")
