@@ -8,6 +8,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <math.h>
+#include <strings.h>
 
 /* every entry point runs under one lock with the GL context current on the calling thread */
 #include <pthread.h>
@@ -411,12 +412,13 @@ K(grSstWinOpen) {   /* (hwnd, resolution, refresh, colorFormat, origin, nColBuff
     return 0x7000;
 }
 K(grSstWinClose) { return 1; }
-K(grQueryResolutions) {   /* (template*, output*): every resolution, 1-3 color buffers, 1 aux */
-    int n = 0;
-    for (int r = 0; r < NRES; r++) {
-        if (RES[r][0] > 2048) continue;
-        if (a[1]) { uint32_t o = a[1] + 16 * n; wr32(o, r); wr32(o + 4, 0); wr32(o + 8, 2); wr32(o + 12, 1); }
-        n++;
+/* the profile stores an index into this list (Graphics.Resolutions); order as nGlide reports it */
+static const int QUERY_RES[] = {7, 8, 0xc, 0x10, 0x11, 0xd, 0xe, 0x15, 0x16};
+K(grQueryResolutions) {   /* (template*, output*) */
+    int n = sizeof QUERY_RES / sizeof *QUERY_RES;
+    for (int i = 0; i < n && a[1]; i++) {
+        uint32_t o = a[1] + 16 * i;
+        wr32(o, QUERY_RES[i]); wr32(o + 4, 0); wr32(o + 8, 2); wr32(o + 12, 1);
     }
     return 16 * n;
 }
@@ -594,7 +596,19 @@ K(grTexSource) {   /* (tmu, start, evenOdd, info*) */
     dirty = true;
     return 0;
 }
-K(grTexFilterMode) { int t = a[0] & 1; SET(filt_min[t], a[1] != 0); filt_mag[t] = a[2] != 0; return 0; }
+/* the community patch's nfs5.ini Filtering=1: bilinear instead of point sampling (menus, text, HUD) */
+static int force_bilinear = -1;
+static bool bilinear_fix(void) {
+    if (force_bilinear < 0) {
+        force_bilinear = 1;
+        char p[2048]; host_path("nfs5.ini", p, sizeof p);
+        FILE *f = fopen(p, "r");
+        if (f) { char l[256]; while (fgets(l, sizeof l, f)) if (!strncasecmp(l, "Filtering=", 10)) force_bilinear = atoi(l + 10) != 0; fclose(f); }
+        const char *e = getenv("NFS_FILTERING"); if (e) force_bilinear = atoi(e) != 0;
+    }
+    return force_bilinear;
+}
+K(grTexFilterMode) { int t = a[0] & 1; bool b = bilinear_fix(); SET(filt_min[t], a[1] != 0 || b); filt_mag[t] = a[2] != 0 || b; return 0; }
 K(grTexClampMode) { int t = a[0] & 1; SET(clamp_s[t], a[1]); clamp_t[t] = a[2]; return 0; }
 K(grTexMipMapMode) { int t = a[0] & 1; SET(mip_mode[t], a[1]); return 0; }
 K(grTexLodBiasValue) { return 0; }
