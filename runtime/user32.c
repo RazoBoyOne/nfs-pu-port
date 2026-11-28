@@ -152,6 +152,8 @@ static void inject(uint64_t ms) {
         {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
         {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
         {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
+        {27000, 0, 1057, 225}, {27300, 1, 1, 0}, {27500, 1, 0, 0},     /* opponents dropdown */
+        {28500, 0, 922, 425}, {28800, 1, 1, 0}, {29000, 1, 0, 0},      /* 7 opponents */
         {31000, 0, 623, 819}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* RACE */
         {33000, 4, SDL_SCANCODE_UP, 1},   /* throttle held */
         {45000, 4, SDL_SCANCODE_C, 1}, {45200, 4, SDL_SCANCODE_C, 0}, {48000, 4, SDL_SCANCODE_C, 1}, {48200, 4, SDL_SCANCODE_C, 0}, {51000, 4, SDL_SCANCODE_C, 1}, {51200, 4, SDL_SCANCODE_C, 0}, {54000, 4, SDL_SCANCODE_C, 1}, {54200, 4, SDL_SCANCODE_C, 0}, {57000, 4, SDL_SCANCODE_C, 1}, {57200, 4, SDL_SCANCODE_C, 0}, {60000, 4, SDL_SCANCODE_C, 1}, {60200, 4, SDL_SCANCODE_C, 0},   /* camera every 3 s */

@@ -61,8 +61,9 @@ static void ensure_fbo(void) {
     int ww = 0, wh = 0;
     SDL_GetWindowSizeInPixels(main_sdl_window(), &ww, &wh);
     double k = fmin((double)ww / w, (double)wh / h);
-    const char *e = getenv("NFS_RENDER_SCALE");
-    if (e && atof(e) > 0) k = atof(e);
+    static double scale = -1;
+    if (scale < 0) { const char *e = getenv("NFS_RENDER_SCALE"); scale = e && atof(e) > 0 ? atof(e) : 0; }
+    if (scale > 0) k = scale;
     if (k < 1) k = 1;
     int tw = (int)lround(w * k), th = (int)lround(h * k);
     if (tw > 8192 || th > 8192) { double f = fmin(8192.0 / tw, 8192.0 / th); tw = (int)(tw * f); th = (int)(th * f); }
@@ -120,7 +121,8 @@ static void hud_text(float x, float y, float px, const char *t) {
 static void hud_draw(int ww, int wh, float frame_ms) {
     if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = !(e && *e == '0'); glyphs_init(); void stats_start(void); stats_start(); }
     ft_hist[ft_pos++ % 240] = frame_ms;
-    if (getenv("NFS_FPS")) {   /* debug: every 240 frames, average / worst frame and hitch count */
+    static int fps_dbg = -1; if (fps_dbg < 0) fps_dbg = getenv("NFS_FPS") != NULL;
+    if (fps_dbg) {   /* debug: every 240 frames, average / worst frame and hitch count */
         static float mx; static int hitches;
         if (frame_ms > mx) mx = frame_ms;
         if (frame_ms > 25) hitches++;
@@ -135,12 +137,13 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     float avg = 0;
     for (int i = 0; i < n; i++) avg += ft_hist[(ft_pos - 1 - i + 240) % 240];
     avg = n ? avg / n : 0;
-    const char *drv = getenv("NFS_DRIVER");
+    static const char *drv = (const char *)1; if (drv == (const char *)1) drv = getenv("NFS_DRIVER");
     void hud_render(int, int, const float *, int, int, int, float, int, int, int, int, const char *);
     hud_render(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
                drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL");
 }
-static void LOG_FPS(double f) { if (getenv("NFS_FPS")) LOG("fps %.1f", f); }
+extern volatile float stat_cpu, stat_gpu;
+static void LOG_FPS(double f) { static int on = -1; if (on < 0) on = getenv("NFS_FPS") != NULL; if (on) LOG("fps %.1f cpu %.0f%% gpu %.0f%%", f, stat_cpu, stat_gpu); }
 static void texstat_dump(void);
 static void present(void) {
     save_frame();
@@ -167,7 +170,7 @@ static void present(void) {
         last_present = tnow;
         /* debug: NFS_SHOT_WINDOW=<file.ppm> saves the final window image (with the HUD) every 120 frames */
         static int wn;
-        const char *wf = getenv("NFS_SHOT_WINDOW");
+        static const char *wf = (const char *)1; if (wf == (const char *)1) wf = getenv("NFS_SHOT_WINDOW");
         if (wf && ++wn % 120 == 0) {
             uint8_t *px = malloc((size_t)ww * wh * 3);
             glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0); glReadBuffer(GL_BACK);
@@ -179,7 +182,8 @@ static void present(void) {
         }
     }
     static int checks;
-    if (getenv("NFS_SHOT") && checks++ % 300 == 299) {   /* debug: where on the window did the image land */
+    static int shot_on = -1; if (shot_on < 0) shot_on = getenv("NFS_SHOT") != NULL;
+    if (shot_on && checks++ % 300 == 299) {   /* debug: where on the window did the image land */
         glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
         glReadBuffer(GL_BACK);
         int minx = ww, miny = wh, maxx = -1, maxy = -1;
@@ -232,7 +236,7 @@ K(wglDeleteContext) { SDL_GLContext x = ctx_get(a[0]); if (x) SDL_GL_DestroyCont
 /* debug: NFS_SHOT=<dir> saves every 60th frame as a PPM (back buffer before the swap) */
 static void save_frame(void) {
     static int frame;
-    const char *dir = getenv("NFS_SHOT");
+    static const char *dir = (const char *)1; if (dir == (const char *)1) dir = getenv("NFS_SHOT");
     static int every = -1, from, step = 1;   /* NFS_SHOT_EVERY (60), NFS_SHOT_FROM (0), NFS_SHOT_STEP pixel subsampling (1) */
     if (every < 0) { const char *e = getenv("NFS_SHOT_EVERY"); every = e ? atoi(e) : 60; if (every < 1) every = 60;
                      e = getenv("NFS_SHOT_FROM"); from = e ? atoi(e) : 0; e = getenv("NFS_SHOT_STEP"); step = e ? atoi(e) : 1; if (step < 1) step = 1; }
@@ -260,7 +264,7 @@ static void save_frame(void) {
 }
 K(wglSwapBuffers) { present(); return 1; }
 /* vsync on by default (even frame pacing on 60/120 Hz displays); NFS_VSYNC=0 turns it off */
-static int vsync_interval(void) { const char *e = getenv("NFS_VSYNC"); return e && *e == '0' ? 0 : 1; }
+static int vsync_interval(void) { static int v = -1; if (v < 0) { const char *e = getenv("NFS_VSYNC"); v = e && *e == '0' ? 0 : 1; } return v; }
 K(wglSwapIntervalEXT) { return SDL_GL_SetSwapInterval(vsync_interval()); }
 static uint32_t ext_str;
 K(wglGetExtensionsStringEXT) { if (!ext_str) ext_str = host_strdup("WGL_EXT_swap_control"); return ext_str; }
@@ -506,7 +510,12 @@ void gl_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
 static SDL_GLContext glide_ctx;
 static pthread_t glide_owner;
 static bool glide_owned;
+/* fast path: the context is current here and the frame buffer bound (until the next present or
+   glide_gl_invalidate); the full check runs once per frame instead of on every Glide call */
+static bool attach_valid;
+void glide_gl_invalidate(void) { attach_valid = false; }
 void glide_gl_attach(void) {
+    if (attach_valid && glide_owned && pthread_equal(glide_owner, pthread_self())) return;
     if (!glide_ctx) {
         CtxReq r = {0};
         if (!SDL_RunOnMainThread(main_create_ctx, &r, true)) fatal("SDL_RunOnMainThread");
@@ -522,6 +531,7 @@ void glide_gl_attach(void) {
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
     glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
     glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    attach_valid = true;
 }
-void glide_gl_present(void) { present(); }
+void glide_gl_present(void) { present(); attach_valid = false; }
 void glide_gl_target(int *fw, int *fh, int *gw, int *gh) { ensure_fbo(); *fw = fbo_w; *fh = fbo_h; *gw = game_w; *gh = game_h; }

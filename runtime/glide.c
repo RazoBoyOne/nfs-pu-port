@@ -32,6 +32,7 @@ static inline float F(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
 static inline float rdf(uint32_t addr) { float f; memcpy(&f, MEM + addr, 4); return f; }
 
 void glide_gl_attach(void);
+void glide_gl_invalidate(void);
 void glide_gl_present(void);
 void glide_gl_target(int *fw, int *fh, int *gw, int *gh);
 void game_set_mode(int w, int h);
@@ -72,8 +73,6 @@ static uint32_t palette[256];
 static int tex_enabled_any;
 
 static GLuint prog;
-static GLint u_res, u_cc, u_ac, u_tc0, u_tc1, u_tex[2], u_scale[2], u_use_tex[2], u_fog_mode, u_fog_color, u_fog_tab,
-             u_alpha_ref, u_alpha_func, u_chroma, u_chroma_on, u_depth_mode, u_bias, u_q_from;
 static GLuint fog_tex;
 
 /* ---------------- shader ---------------- */
@@ -93,17 +92,11 @@ static const char *VS =
 
 /* Glide combine: f(local, other) per function, scaled by a factor; all in 0..1 */
 static const char *FS =
-    "#version 120\n"
-    "uniform ivec4 cc;  uniform int cc_inv;\n"      /* func, factor, local, other */
-    "uniform ivec4 ac;  uniform int ac_inv;\n"
-    "uniform ivec4 tc0; uniform ivec2 tc0_inv;\n"   /* rgb func, rgb factor, a func, a factor */
-    "uniform ivec4 tc1; uniform ivec2 tc1_inv;\n"
-    "uniform sampler2D tex0, tex1; uniform vec2 scale0, scale1; uniform int use0, use1;\n"
-    "uniform int q_from;\n"
-    "uniform int fog_mode; uniform vec3 fog_color; uniform sampler2D fog_tab;\n"
-    "uniform float alpha_ref; uniform int alpha_func;\n"
-    "uniform vec3 chroma; uniform int chroma_on;\n"
-    "uniform int depth_mode; uniform float bias;\n"
+    "uniform sampler2D tex0, tex1; uniform vec2 scale0, scale1;\n"
+    "uniform vec3 fog_color; uniform sampler2D fog_tab;\n"
+    "uniform float alpha_ref;\n"
+    "uniform vec3 chroma;\n"
+    "uniform float bias;\n"
     "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog;\n"
     "vec3 frgb(int f, vec3 l, vec3 o, float la) {\n"
     "  if (f == 0) return vec3(0.0);\n"
@@ -196,8 +189,10 @@ static const char *FS =
     "  }\n"
     "  gl_FragColor = vec4(rgb, alpha);\n"
     /* depth: z buffer from vertex z (0..65535), w buffer from log2(w) (monotonic like a float w) */
+    "#if DEPTH\n"
     "  float d = depth_mode == 2 || depth_mode == 4 ? clamp(log2(max(w, 1.0)) / 20.0, 0.0, 1.0) : clamp(v_z / 65535.0, 0.0, 1.0);\n"
     "  gl_FragDepth = clamp(d + bias, 0.0, 1.0);\n"
+    "#endif\n"
     "}\n";
 
 static GLuint compile(GLenum type, const char *src) {
@@ -209,26 +204,60 @@ static GLuint compile(GLenum type, const char *src) {
     return s;
 }
 enum { A_POS = 0, A_COL = 1, A_T0 = 2, A_T1 = 3, A_FOG = 4 };
+/* Shader variants: the combine modes, texture use, fog mode, alpha test, chroma key and depth mode
+   are compile-time constants of each fragment program (no per-pixel branching on them; no depth
+   writes when the depth buffer is off), compiled on first use and kept. */
+enum { NKEY = 29 };
+typedef struct Variant { int key[NKEY]; GLuint prog; GLint res, scale[2], fog_color, alpha_ref, chroma, bias; } Variant;
+#define MAX_VAR 1024
+static Variant variants[MAX_VAR]; static int nvar;
+static GLuint vs_shader;
+static Variant *variant_for(const int *k) {
+    for (int i = 0; i < nvar; i++) if (!memcmp(variants[i].key, k, sizeof variants[i].key)) return &variants[i];
+    if (nvar == MAX_VAR) fatal("too many Glide shader variants");
+    char hdr[1024];
+    snprintf(hdr, sizeof hdr,
+             "#version 120\n#define DEPTH %d\n"
+             "const ivec4 cc = ivec4(%d, %d, %d, %d); const int cc_inv = %d;\n"
+             "const ivec4 ac = ivec4(%d, %d, %d, %d); const int ac_inv = %d;\n"
+             "const ivec4 tc0 = ivec4(%d, %d, %d, %d); const ivec2 tc0_inv = ivec2(%d, %d);\n"
+             "const ivec4 tc1 = ivec4(%d, %d, %d, %d); const ivec2 tc1_inv = ivec2(%d, %d);\n"
+             "const int use0 = %d; const int use1 = %d; const int q_from = %d; const int fog_mode = %d;\n"
+             "const int alpha_func = %d; const int chroma_on = %d; const int depth_mode = %d;\n",
+             k[28] != 0, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9],
+             k[10], k[11], k[12], k[13], k[14], k[15], k[16], k[17], k[18], k[19], k[20], k[21],
+             k[22], k[23], k[24], k[25], k[26], k[27], k[28]);
+    size_t n = strlen(hdr) + strlen(FS) + 1;
+    char *src = malloc(n); snprintf(src, n, "%s%s", hdr, FS);
+    Variant *v = &variants[nvar];
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs_shader);
+    GLuint f = compile(GL_FRAGMENT_SHADER, src);
+    free(src);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, A_POS, "a_pos"); glBindAttribLocation(p, A_COL, "a_col");
+    glBindAttribLocation(p, A_T0, "a_t0"); glBindAttribLocation(p, A_T1, "a_t1"); glBindAttribLocation(p, A_FOG, "a_fog");
+    glLinkProgram(p);
+    GLint ok; glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) { char log[2048]; glGetProgramInfoLog(p, sizeof log, NULL, log); fatal("Glide program: %s", log); }
+    glDeleteShader(f);
+    glUseProgram(p);
+    glUniform1i(glGetUniformLocation(p, "tex0"), 0); glUniform1i(glGetUniformLocation(p, "tex1"), 1);
+    glUniform1i(glGetUniformLocation(p, "fog_tab"), 2);
+    memcpy(v->key, k, sizeof v->key); v->prog = p;
+    v->res = glGetUniformLocation(p, "res"); v->scale[0] = glGetUniformLocation(p, "scale0"); v->scale[1] = glGetUniformLocation(p, "scale1");
+    v->fog_color = glGetUniformLocation(p, "fog_color"); v->alpha_ref = glGetUniformLocation(p, "alpha_ref");
+    v->chroma = glGetUniformLocation(p, "chroma"); v->bias = glGetUniformLocation(p, "bias");
+    nvar++;
+    if (nvar % 16 == 0) LOG("Glide: %d shader variants", nvar);
+    return v;
+}
 static void gl_setup(void) {
     if (prog) return;
     glide_gl_attach();
     gl_ready = true;
-    prog = glCreateProgram();
-    glAttachShader(prog, compile(GL_VERTEX_SHADER, VS));
-    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, FS));
-    glBindAttribLocation(prog, A_POS, "a_pos"); glBindAttribLocation(prog, A_COL, "a_col");
-    glBindAttribLocation(prog, A_T0, "a_t0"); glBindAttribLocation(prog, A_T1, "a_t1"); glBindAttribLocation(prog, A_FOG, "a_fog");
-    glLinkProgram(prog);
-    GLint ok; glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-    if (!ok) { char log[2048]; glGetProgramInfoLog(prog, sizeof log, NULL, log); fatal("Glide program: %s", log); }
-    glUseProgram(prog);
-#define U(v, n) v = glGetUniformLocation(prog, n)
-    U(u_res, "res"); U(u_cc, "cc"); U(u_ac, "ac"); U(u_tc0, "tc0"); U(u_tc1, "tc1");
-    U(u_tex[0], "tex0"); U(u_tex[1], "tex1"); U(u_scale[0], "scale0"); U(u_scale[1], "scale1");
-    U(u_use_tex[0], "use0"); U(u_use_tex[1], "use1"); U(u_fog_mode, "fog_mode"); U(u_fog_color, "fog_color");
-    U(u_fog_tab, "fog_tab"); U(u_alpha_ref, "alpha_ref"); U(u_alpha_func, "alpha_func"); U(u_chroma, "chroma");
-    U(u_chroma_on, "chroma_on"); U(u_depth_mode, "depth_mode"); U(u_bias, "bias"); U(u_q_from, "q_from");
-    glUniform1i(u_tex[0], 0); glUniform1i(u_tex[1], 1); glUniform1i(u_fog_tab, 2);
+    vs_shader = compile(GL_VERTEX_SHADER, VS);
+    prog = 1;   /* marks the setup as done; programs are the variants */
     glGenTextures(1, &fog_tex);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, fog_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -246,24 +275,25 @@ static void apply_state(void) {
     int gw, gh;
     glide_gl_target(&fbw, &fbh, &gw, &gh);
     glViewport(0, 0, fbw, fbh);
-    glUniform2f(u_res, win_w, win_h);
+    bool use[2];
+    for (int t = 0; t < 2; t++) use[t] = bound[t] && off_st[t] >= 0;
+    int k[NKEY] = {cc.func, cc.factor, cc.local, cc.other, cc.invert, ac.func, ac.factor, ac.local, ac.other, ac.invert};
+    if (use[0]) { k[10] = tc[0].rgb_func; k[11] = tc[0].rgb_factor; k[12] = tc[0].a_func; k[13] = tc[0].a_factor; k[14] = tc[0].rgb_inv; k[15] = tc[0].a_inv; }
+    if (use[1]) { k[16] = tc[1].rgb_func; k[17] = tc[1].rgb_factor; k[18] = tc[1].a_func; k[19] = tc[1].a_factor; k[20] = tc[1].rgb_inv; k[21] = tc[1].a_inv; }
+    k[22] = use[0]; k[23] = use[1]; k[24] = off_q_tmu[0] >= 0; k[25] = fog_mode & 0xff;
+    k[26] = alpha_test_func; k[27] = chroma_on != 0; k[28] = depth_mode;
+    Variant *var = variant_for(k);
+    glUseProgram(var->prog);
+    glUniform2f(var->res, win_w, win_h);
     /* clip window in game pixels (origin as set at window open) -> scaled scissor */
     double kx = (double)fbw / win_w, ky = (double)fbh / win_h;
     int x0 = clip[0], y0 = clip[1], x1 = clip[2], y1 = clip[3];
     int sy0 = origin_lower ? y0 : win_h - y1;
     glEnable(GL_SCISSOR_TEST);
     glScissor(lround(x0 * kx), lround(sy0 * ky), lround((x1 - x0) * kx), lround((y1 - y0) * ky));
-    glUniform4i(u_cc, cc.func, cc.factor, cc.local, cc.other); glUniform1i(glGetUniformLocation(prog, "cc_inv"), cc.invert);
-    glUniform4i(u_ac, ac.func, ac.factor, ac.local, ac.other); glUniform1i(glGetUniformLocation(prog, "ac_inv"), ac.invert);
-    glUniform4i(u_tc0, tc[0].rgb_func, tc[0].rgb_factor, tc[0].a_func, tc[0].a_factor);
-    glUniform2i(glGetUniformLocation(prog, "tc0_inv"), tc[0].rgb_inv, tc[0].a_inv);
-    glUniform4i(u_tc1, tc[1].rgb_func, tc[1].rgb_factor, tc[1].a_func, tc[1].a_factor);
-    glUniform2i(glGetUniformLocation(prog, "tc1_inv"), tc[1].rgb_inv, tc[1].a_inv);
     for (int t = 0; t < 2; t++) {
         GTex *x = bound[t];
-        bool use = x && off_st[t] >= 0;
-        glUniform1i(u_use_tex[t], use);
-        if (!use) continue;
+        if (!use[t]) continue;
         glActiveTexture(GL_TEXTURE0 + t);
         glBindTexture(GL_TEXTURE_2D, x->id);
         bool mip = mip_mode[t] != 0 && x->small_log2 < x->large_log2;
@@ -277,17 +307,13 @@ static void apply_state(void) {
         float ss = 256.0f, st = 256.0f;
         if (x->aspect_log2 > 0) st = 256.0f / (1 << x->aspect_log2);
         if (x->aspect_log2 < 0) ss = 256.0f / (1 << -x->aspect_log2);
-        glUniform2f(u_scale[t], ss, st);
+        glUniform2f(var->scale[t], ss, st);
     }
     glActiveTexture(GL_TEXTURE0);
-    glUniform1i(u_q_from, off_q_tmu[0] >= 0);
-    glUniform1i(u_fog_mode, fog_mode & 0xff);   /* GLSL 1.20 has no bit ops */
-    glUniform3f(u_fog_color, ((fog_color >> 16) & 255) / 255.0f, ((fog_color >> 8) & 255) / 255.0f, (fog_color & 255) / 255.0f);   /* ARGB */
-    glUniform1f(u_alpha_ref, alpha_ref); glUniform1i(u_alpha_func, alpha_test_func);
-    glUniform3f(u_chroma, ((chroma_value >> 16) & 255) / 255.0f, ((chroma_value >> 8) & 255) / 255.0f, (chroma_value & 255) / 255.0f);
-    glUniform1i(u_chroma_on, chroma_on);
-    glUniform1i(u_depth_mode, depth_mode);
-    glUniform1f(u_bias, depth_bias / 65535.0f);
+    glUniform3f(var->fog_color, ((fog_color >> 16) & 255) / 255.0f, ((fog_color >> 8) & 255) / 255.0f, (fog_color & 255) / 255.0f);   /* ARGB */
+    glUniform1f(var->alpha_ref, alpha_ref);
+    glUniform3f(var->chroma, ((chroma_value >> 16) & 255) / 255.0f, ((chroma_value >> 8) & 255) / 255.0f, (chroma_value & 255) / 255.0f);
+    glUniform1f(var->bias, depth_bias / 65535.0f);
     if (depth_mode) { glEnable(GL_DEPTH_TEST); glDepthFunc(GL_NEVER + depth_func); }
     else glDisable(GL_DEPTH_TEST);
     glDepthMask(depth_mode && depth_mask);
@@ -296,7 +322,30 @@ static void apply_state(void) {
 }
 
 /* ---------------- vertices ---------------- */
+/* Triangles are batched: vertices go into one array, drawn with a single glDrawArrays when the
+   state changes, before anything else touches GL (texture uploads, clears, LFB, swap) or when full. */
+enum { VF = 15, MAXV = 3 * 8192 };      /* pos 4, color 4, t0 3, t1 3, fog 1 */
+static float vbuf[MAXV * VF];
+static int nverts; static GLenum batch_prim = GL_TRIANGLES;
+static void flush_batch(void) {
+    if (!nverts) return;
+    const GLsizei st = VF * sizeof(float);
+    glEnableVertexAttribArray(A_POS); glVertexAttribPointer(A_POS, 4, GL_FLOAT, GL_FALSE, st, vbuf);
+    glEnableVertexAttribArray(A_COL); glVertexAttribPointer(A_COL, 4, GL_FLOAT, GL_FALSE, st, vbuf + 4);
+    glEnableVertexAttribArray(A_T0); glVertexAttribPointer(A_T0, 3, GL_FLOAT, GL_FALSE, st, vbuf + 8);
+    glEnableVertexAttribArray(A_T1); glVertexAttribPointer(A_T1, 3, GL_FLOAT, GL_FALSE, st, vbuf + 11);
+    glEnableVertexAttribArray(A_FOG); glVertexAttribPointer(A_FOG, 1, GL_FLOAT, GL_FALSE, st, vbuf + 14);
+    glDrawArrays(batch_prim, 0, nverts);
+    glDisableVertexAttribArray(A_POS); glDisableVertexAttribArray(A_COL); glDisableVertexAttribArray(A_T0);
+    glDisableVertexAttribArray(A_T1); glDisableVertexAttribArray(A_FOG);
+    nverts = 0;
+}
+static void batch_room(GLenum prim, int n) {
+    if (batch_prim != prim || nverts + n > MAXV) flush_batch();
+    batch_prim = prim;
+}
 static void emit(uint32_t v) {
+    float *o = vbuf + (size_t)nverts++ * VF;
     float x = rdf(v + off_xy), y = rdf(v + off_xy + 4);
     if (origin_lower) y = win_h - y;
     float z = off_z >= 0 ? rdf(v + off_z) : 0;
@@ -305,12 +354,13 @@ static void emit(uint32_t v) {
     if (off_pargb >= 0) { uint32_t p = rd32(v + off_pargb); al = p >> 24; r = (p >> 16) & 255; g = (p >> 8) & 255; b = p & 255; }
     if (off_rgb >= 0) { r = rdf(v + off_rgb); g = rdf(v + off_rgb + 4); b = rdf(v + off_rgb + 8); }
     if (off_a >= 0) al = rdf(v + off_a);
-    glVertexAttrib4f(A_COL, r, g, b, al);
-    for (int t = 0; t < 2; t++)
-        if (off_st[t] >= 0)
-            glVertexAttrib3f(t ? A_T1 : A_T0, rdf(v + off_st[t]), rdf(v + off_st[t] + 4), off_q_tmu[t] >= 0 ? rdf(v + off_q_tmu[t]) : oow);
-    glVertexAttrib1f(A_FOG, off_fog >= 0 ? rdf(v + off_fog) / 255.0f : 0);
-    glVertexAttrib4f(A_POS, x, y, z, oow);   /* position last: issues the vertex */
+    o[0] = x; o[1] = y; o[2] = z; o[3] = oow; o[4] = r; o[5] = g; o[6] = b; o[7] = al;
+    for (int t = 0; t < 2; t++) {
+        float *q = o + 8 + 3 * t;
+        if (off_st[t] >= 0) { q[0] = rdf(v + off_st[t]); q[1] = rdf(v + off_st[t] + 4); q[2] = off_q_tmu[t] >= 0 ? rdf(v + off_q_tmu[t]) : oow; }
+        else q[0] = q[1] = 0, q[2] = 1;
+    }
+    o[14] = off_fog >= 0 ? rdf(v + off_fog) / 255.0f : 0;
 }
 static bool culled(uint32_t a, uint32_t b, uint32_t c) {
     if (!cull_mode) return false;
@@ -320,7 +370,7 @@ static bool culled(uint32_t a, uint32_t b, uint32_t c) {
     return cull_mode == 1 ? area < 0 : area > 0;
 }
 static bool dirty = true;
-static void begin_draw(void) { gl_setup(); if (dirty) { glUseProgram(prog); apply_state(); dirty = false; } }
+static void begin_draw(void) { gl_setup(); if (dirty) { flush_batch(); apply_state(); dirty = false; } }
 
 /* debug: NFS_DRAWLOG=<frame> writes every triangle of that frame (screen box, textures, combine
    state, first vertex) to NFS_DRAWLOG_FILE (default /tmp/nfs_drawlog.txt) */
@@ -372,12 +422,12 @@ K(grDrawTriangle) {
     begin_draw();
     if (drawlog_frame != -1) drawlog_tri(a[0], a[1], a[2]);
     if (culled(a[0], a[1], a[2])) return 0;
-    glBegin(GL_TRIANGLES); emit(a[0]); emit(a[1]); emit(a[2]); glEnd();
+    batch_room(GL_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]);
     return 0;
 }
-K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; glBegin(GL_TRIANGLES); emit(a[0]); emit(a[1]); emit(a[2]); glEnd(); return 0; }
-K(grDrawLine) { begin_draw(); glBegin(GL_LINES); emit(a[0]); emit(a[1]); glEnd(); return 0; }
-K(grDrawPoint) { begin_draw(); glBegin(GL_POINTS); emit(a[0]); glEnd(); return 0; }
+K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; batch_room(GL_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); return 0; }
+K(grDrawLine) { begin_draw(); batch_room(GL_LINES, 2); emit(a[0]); emit(a[1]); return 0; }
+K(grDrawPoint) { begin_draw(); batch_room(GL_POINTS, 1); emit(a[0]); return 0; }
 
 K(grVertexLayout) {   /* (param, offset, mode) */
     int o = a[2] ? (int)a[1] : -1;
@@ -387,13 +437,13 @@ K(grVertexLayout) {   /* (param, offset, mode) */
     case P_ST0: off_st[0] = o; break; case P_ST1: off_st[1] = o; break; case P_Q0: off_q_tmu[0] = o; break; case P_Q1: off_q_tmu[1] = o; break;
     default: TRACE("grVertexLayout: param %#x ignored", a[0]);
     }
-    dirty = true;
+    dirty = true;   /* rare (setup only) */
     return 0;
 }
 K(grCoordinateSpace) { coord_space = a[0]; if (a[0]) LOG("Glide: clip coordinate space not supported"); return 0; }
 
 /* ---------------- state functions ---------------- */
-#define SET(var, val) do { var = (val); dirty = true; } while (0)
+#define SET(var, val) do { __typeof__(var) _v = (val); if (memcmp(&(var), &_v, sizeof _v)) { var = _v; dirty = true; } } while (0)
 K(grColorCombine) { SET(cc, ((Comb){a[0], a[1], a[2], a[3], a[4]})); return 0; }
 K(grAlphaCombine) { SET(ac, ((Comb){a[0], a[1], a[2], a[3], a[4]})); return 0; }
 K(grTexCombine) { int t = a[0] & 1; SET(tc[t], ((TexComb){a[1], a[2], a[3], a[4], a[5], a[6]})); return 0; }
@@ -412,8 +462,7 @@ static void apply_blend(void) {
     else { glEnable(GL_BLEND); glBlendFuncSeparate(blend(b[0], true), blend(b[1], false), blend(b[2], true), blend(b[3], false)); }
 }
 K(grAlphaBlendFunction) {   /* (rgb_sf, rgb_df, alpha_sf, alpha_df): kept, applied with the rest of the state */
-    memcpy(blend_state, a, sizeof blend_state);
-    dirty = true;
+    if (memcmp(blend_state, a, sizeof blend_state)) { memcpy(blend_state, a, sizeof blend_state); dirty = true; }
     return 0;
 }
 K(grAlphaTestFunction) { SET(alpha_test_func, a[0] & 7); return 0; }
@@ -423,8 +472,8 @@ K(grDepthBufferFunction) { SET(depth_func, a[0] & 7); return 0; }
 K(grDepthMask) { SET(depth_mask, a[0] != 0); return 0; }
 K(grDepthBiasLevel) { SET(depth_bias, (int16_t)a[0]); return 0; }
 K(grCullMode) { cull_mode = a[0]; return 0; }
-K(grColorMask) { SET(color_mask_rgb, a[0] != 0); color_mask_a = a[1] != 0; return 0; }
-K(grClipWindow) { SET(clip[0], a[0]); clip[1] = a[1]; clip[2] = a[2]; clip[3] = a[3]; return 0; }
+K(grColorMask) { SET(color_mask_rgb, a[0] != 0); SET(color_mask_a, a[1] != 0); return 0; }
+K(grClipWindow) { SET(clip[0], (int)a[0]); SET(clip[1], (int)a[1]); SET(clip[2], (int)a[2]); SET(clip[3], (int)a[3]); return 0; }
 K(grChromakeyMode) { SET(chroma_on, a[0] != 0); return 0; }
 K(grChromakeyValue) { SET(chroma_value, a[0]); return 0; }
 K(grDitherMode) { return 0; }
@@ -432,7 +481,7 @@ K(grEnable) { return 0; }
 K(grDisable) { return 0; }
 K(grFogMode) { SET(fog_mode, a[0]); return 0; }
 K(grFogColorValue) { SET(fog_color, a[0]); return 0; }
-K(grFogTable) {
+K(grFogTable) { flush_batch();
     gl_setup();
     memcpy(fog_table, MEM + a[0], 64);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, fog_tex);
@@ -440,12 +489,12 @@ K(grFogTable) {
     glActiveTexture(GL_TEXTURE0);
     return 0;
 }
-K(grRenderBuffer) { render_front = a[0] == 0; return 0; }
+K(grRenderBuffer) { flush_batch(); render_front = a[0] == 0; return 0; }
 K(grErrorSetCallback) { return 0; }
 K(grSstSelect) { return 0; }
 K(grGlideInit) { return 0; }
 K(grGlideShutdown) { return 0; }
-K(grFinish) { if (prog) glFinish(); return 0; }
+K(grFinish) { flush_batch(); if (prog) glFinish(); return 0; }
 static float gamma_rgb[3] = {1, 1, 1};
 K(guGammaCorrectionRGB) { gamma_rgb[0] = F(a[0]); gamma_rgb[1] = F(a[1]); gamma_rgb[2] = F(a[2]); return 0; }
 
@@ -489,7 +538,7 @@ void glide_set_wide_mode(uint32_t driver_base) {
     RES[0xa][0] = w; RES[0xa][1] = h;
     LOG("wide mode: %dx%d (display aspect %.3f)", w, h, aspect);
 }
-K(grSstWinOpen) {   /* (hwnd, resolution, refresh, colorFormat, origin, nColBuffers, nAuxBuffers) */
+K(grSstWinOpen) { flush_batch();   /* (hwnd, resolution, refresh, colorFormat, origin, nColBuffers, nAuxBuffers) */
     int r = (int)a[1];
     if (r < 0 || r >= NRES) { LOG("grSstWinOpen: resolution %d", r); r = 7; }
     win_w = RES[r][0]; win_h = RES[r][1];
@@ -501,7 +550,7 @@ K(grSstWinOpen) {   /* (hwnd, resolution, refresh, colorFormat, origin, nColBuff
     LOG("Glide window %dx%d origin %s", win_w, win_h, origin_lower ? "lower-left" : "upper-left");
     return 0x7000;
 }
-K(grSstWinClose) { return 1; }
+K(grSstWinClose) { flush_batch(); return 1; }
 /* the profile stores an index into this list (Graphics.Resolutions); order as nGlide reports it */
 static const int QUERY_RES[] = {7, 8, 0xc, 0x10, 0x11, 0xd, 0xe, 0x15, 0x16};
 K(grQueryResolutions) {   /* (template*, output*) */
@@ -512,7 +561,7 @@ K(grQueryResolutions) {   /* (template*, output*) */
     }
     return 16 * n;
 }
-K(grBufferClear) {   /* (color ARGB, alpha, depth) */
+K(grBufferClear) { flush_batch();   /* (color ARGB, alpha, depth) */
     begin_draw();
     uint32_t col = a[0];
     glClearColor(((col >> 16) & 255) / 255.0f, ((col >> 8) & 255) / 255.0f, (col & 255) / 255.0f, (a[1] & 255) / 255.0f);
@@ -522,7 +571,7 @@ K(grBufferClear) {   /* (color ARGB, alpha, depth) */
     return 0;
 }
 __attribute__((weak)) void cov_frame(int n) { (void)n; }   /* tools/cov: coverage build overrides it */
-K(grBufferSwap) {
+K(grBufferSwap) { flush_batch();
     gl_setup();
     swap_count++;
     cov_frame(swap_count);
@@ -645,7 +694,7 @@ static GTex *tex_at(int tmu, uint32_t addr, bool create) {
     return t;
 }
 /* GrTexInfo: small_lod, large_lod, aspect, format, data */
-K(grTexDownloadMipMap) {   /* (tmu, start, evenOdd, info*) */
+K(grTexDownloadMipMap) { flush_batch();   /* (tmu, start, evenOdd, info*) */
     gl_setup();
     uint32_t info = a[3];
     int small = (int32_t)rd32(info), large = (int32_t)rd32(info + 4), aspect = (int32_t)rd32(info + 8), fmt = rd32(info + 12);
@@ -669,7 +718,7 @@ K(grTexDownloadMipMap) {   /* (tmu, start, evenOdd, info*) */
     dirty = true;
     return 0;
 }
-K(grTexDownloadMipMapLevelPartial) {   /* (tmu, start, thisLod, largeLod, aspect, fmt, evenOdd, data, start_row, end_row) */
+K(grTexDownloadMipMapLevelPartial) { flush_batch();   /* (tmu, start, thisLod, largeLod, aspect, fmt, evenOdd, data, start_row, end_row) */
     gl_setup();
     GTex *t = tex_at(a[0] & 1, a[1], true);
     int lod = (int32_t)a[2], large = (int32_t)a[3], aspect = (int32_t)a[4], fmt = a[5];
@@ -712,8 +761,7 @@ K(grTexSource) {   /* (tmu, start, evenOdd, info*) */
     int tmu = a[0] & 1;
     GTex *t = tex_at(tmu, a[1], false);
     if (!t) { static int n; if (n++ < 20) LOG("grTexSource: nothing downloaded at tmu %d address %#x", tmu, a[1]); }
-    bound[tmu] = t;
-    dirty = true;
+    if (bound[tmu] != t) { bound[tmu] = t; dirty = true; }
     return 0;
 }
 /* the community patch's nfs5.ini Filtering=1: bilinear instead of point sampling (menus, text, HUD) */
@@ -728,8 +776,8 @@ static bool bilinear_fix(void) {
     }
     return force_bilinear;
 }
-K(grTexFilterMode) { int t = a[0] & 1; bool b = bilinear_fix(); SET(filt_min[t], a[1] != 0 || b); filt_mag[t] = a[2] != 0 || b; return 0; }
-K(grTexClampMode) { int t = a[0] & 1; SET(clamp_s[t], a[1]); clamp_t[t] = a[2]; return 0; }
+K(grTexFilterMode) { int t = a[0] & 1; bool b = bilinear_fix(); SET(filt_min[t], (int)(a[1] != 0 || b)); SET(filt_mag[t], (int)(a[2] != 0 || b)); return 0; }
+K(grTexClampMode) { int t = a[0] & 1; SET(clamp_s[t], (int)a[1]); SET(clamp_t[t], (int)a[2]); return 0; }
 K(grTexMipMapMode) { int t = a[0] & 1; SET(mip_mode[t], a[1]); return 0; }
 K(grTexLodBiasValue) { return 0; }
 
@@ -745,7 +793,7 @@ static void read_fb_to(uint32_t dst, int stride16, int x, int y, int w, int h) {
     int fw, fh, gw, gh; glide_gl_target(&fw, &fh, &gw, &gh);
     uint8_t *px = malloc((size_t)fw * fh * 4);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
-    glide_gl_attach();
+    glide_gl_invalidate(); glide_gl_attach();
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
     for (int r = 0; r < h; r++)
@@ -817,7 +865,7 @@ static void present_front_write(uint32_t buffer) {
     dirty = true;
 }
 /* GrLfbInfo: size, lfbPtr, strideInBytes, writeMode, origin */
-K(grLfbLock) {   /* (type, buffer, writeMode, origin, pixelPipeline, info*) */
+K(grLfbLock) { flush_batch();   /* (type, buffer, writeMode, origin, pixelPipeline, info*) */
     gl_setup();
     if (!lfb_mem || lfb_w != (uint32_t)win_w || lfb_h != (uint32_t)win_h) {
         if (lfb_mem) gheap_free(lfb_mem);
@@ -843,7 +891,7 @@ K(grLfbLock) {   /* (type, buffer, writeMode, origin, pixelPipeline, info*) */
     wr32(info + 16, a[3]);
     return 1;
 }
-K(grLfbUnlock) {   /* (type, buffer): a write lock puts the buffer on screen */
+K(grLfbUnlock) { flush_batch();   /* (type, buffer): a write lock puts the buffer on screen */
     if ((a[0] & 1) && lfb_mem) {
         int bpp = lfb_write_mode >= 4 && lfb_write_mode <= 5 ? 4 : 2;
         uint8_t *img = malloc((size_t)lfb_w * lfb_h * 4);
@@ -861,7 +909,7 @@ K(grLfbUnlock) {   /* (type, buffer): a write lock puts the buffer on screen */
     }
     return 1;
 }
-K(grLfbWriteRegion) {   /* (dst_buffer, x, y, src_format, w, h, pixelPipeline, stride, data) */
+K(grLfbWriteRegion) { flush_batch();   /* (dst_buffer, x, y, src_format, w, h, pixelPipeline, stride, data) */
     int w = a[4], h = a[5];
     if (w <= 0 || h <= 0) return 1;
     uint8_t *img = malloc((size_t)w * h * 4);
@@ -871,7 +919,7 @@ K(grLfbWriteRegion) {   /* (dst_buffer, x, y, src_format, w, h, pixelPipeline, s
     present_front_write(a[0]);
     return 1;
 }
-K(grLfbReadRegion) {   /* (src_buffer, x, y, w, h, stride, dst): 565 */
+K(grLfbReadRegion) { flush_batch();   /* (src_buffer, x, y, w, h, stride, dst): 565 */
     gl_setup();
     read_fb_to(a[6], a[5] / 2, a[1], a[2], a[3], a[4]);
     return 1;
