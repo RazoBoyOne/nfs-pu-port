@@ -233,7 +233,11 @@ K(wglDeleteContext) { SDL_GLContext x = ctx_get(a[0]); if (x) SDL_GL_DestroyCont
 static void save_frame(void) {
     static int frame;
     const char *dir = getenv("NFS_SHOT");
-    if (!dir || frame++ % 60) return;
+    static int every = -1, from, step = 1;   /* NFS_SHOT_EVERY (60), NFS_SHOT_FROM (0), NFS_SHOT_STEP pixel subsampling (1) */
+    if (every < 0) { const char *e = getenv("NFS_SHOT_EVERY"); every = e ? atoi(e) : 60; if (every < 1) every = 60;
+                     e = getenv("NFS_SHOT_FROM"); from = e ? atoi(e) : 0; e = getenv("NFS_SHOT_STEP"); step = e ? atoi(e) : 1; if (step < 1) step = 1; }
+    if (!dir || frame < from || (frame - from) % every) { frame++; return; }
+    frame++;
     GLint vp[4]; glGetIntegerv(GL_VIEWPORT, vp);
     int w = vp[2], h = vp[3];
     if (w <= 0 || h <= 0) return;
@@ -246,8 +250,10 @@ static void save_frame(void) {
     char path[1100]; snprintf(path, sizeof path, "%s/frame_%05d.ppm", dir, frame - 1);
     FILE *f = fopen(path, "wb");
     if (f) {
-        fprintf(f, "P6 %d %d 255\n", w, h);
-        for (int y = h - 1; y >= 0; y--) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);
+        fprintf(f, "P6 %d %d 255\n", w / step, h / step);
+        for (int y = h - 1, n = 0; y >= 0 && n < h / step; y -= step, n++)
+            if (step == 1) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);
+            else for (int x = 0; x < (w / step) * step; x += step) fwrite(px + ((size_t)y * w + x) * 3, 1, 3, f);
         fclose(f);
     }
     free(px);

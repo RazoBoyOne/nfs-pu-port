@@ -142,6 +142,8 @@ static uint32_t mk_state(void) {
 }
 
 static void vpad_press(int button);
+#define INJ_ID 0xfeed   /* injected mouse events; with NFS_INJECT the real mouse is ignored */
+static bool inj;
 /* debug: NFS_INJECT=1 feeds scripted input after the menu is up (mouse moves, clicks, keys) */
 static void inject(uint64_t ms) {
     static int step;
@@ -151,20 +153,23 @@ static void inject(uint64_t ms) {
         {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
         {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
         {31000, 0, 623, 819}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* RACE */
-        {60000, 2, SDL_SCANCODE_UP, 0},
+        {33000, 4, SDL_SCANCODE_UP, 1},   /* throttle held */
+        {45000, 4, SDL_SCANCODE_C, 1}, {45200, 4, SDL_SCANCODE_C, 0}, {48000, 4, SDL_SCANCODE_C, 1}, {48200, 4, SDL_SCANCODE_C, 0}, {51000, 4, SDL_SCANCODE_C, 1}, {51200, 4, SDL_SCANCODE_C, 0}, {54000, 4, SDL_SCANCODE_C, 1}, {54200, 4, SDL_SCANCODE_C, 0}, {57000, 4, SDL_SCANCODE_C, 1}, {57200, 4, SDL_SCANCODE_C, 0}, {60000, 4, SDL_SCANCODE_C, 1}, {60200, 4, SDL_SCANCODE_C, 0},   /* camera every 3 s */
+        {66000, 4, SDL_SCANCODE_LEFT, 1}, {67000, 4, SDL_SCANCODE_LEFT, 0}, {68000, 4, SDL_SCANCODE_RIGHT, 1}, {69000, 4, SDL_SCANCODE_RIGHT, 0},
     };
     if (step >= (int)(sizeof script / sizeof *script) || ms < script[step].at) return;
     SDL_Event e = {0};
     SDL_Window *w = nwins ? wins[0].sdl : NULL;
     SDL_WindowID id = w ? SDL_GetWindowID(w) : 0;
     switch (script[step].kind) {
-    case 0: last_x = script[step].a; last_y = script[step].b; e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.x = script[step].a; e.motion.y = script[step].b;
+    case 0: last_x = script[step].a; last_y = script[step].b; e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.which = INJ_ID; e.motion.x = script[step].a; e.motion.y = script[step].b;
             e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break;
-    case 1: e.type = script[step].a ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP; e.button.windowID = id;
+    case 1: e.type = script[step].a ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP; e.button.windowID = id; e.button.which = INJ_ID;
             e.button.button = SDL_BUTTON_LEFT; e.button.down = script[step].a; e.button.x = last_x; e.button.y = last_y; SDL_PushEvent(&e); break;
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
     case 3: vpad_press(script[step].a); break;
+    case 4: e.type = script[step].b ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = script[step].b; SDL_PushEvent(&e); break;   /* key down (b=1) / up */
     }
     LOG("inject step %d", step);
     step++;
@@ -190,7 +195,7 @@ static void vpad_press(int button) {
 }
 
 void host_event_loop(void) {
-    bool inj = getenv("NFS_INJECT") != NULL;
+    inj = getenv("NFS_INJECT") != NULL;
     vpad_init();
     for (;;) {
         if (inj) inject(ms_now() - t0);
@@ -209,12 +214,14 @@ void host_event_loop(void) {
                     if (*s < 128 && nwins) post(wins[0].hwnd, WM_CHAR, *s, 1);
                 break;
             case SDL_EVENT_MOUSE_MOTION:
+                if (inj && e.motion.which != INJ_ID) break;
                 mouse_pos(e.motion.x, e.motion.y);
                 mouse_dx += (int)e.motion.xrel; mouse_dy += (int)e.motion.yrel;
                 if (nwins) post(wins[0].hwnd, WM_MOUSEMOVE, mk_state(), (mouse_y << 16) | (mouse_x & 0xffff));
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP: {
+                if (inj && e.button.which != INJ_ID) break;
                 bool d = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
                 int b = e.button.button == SDL_BUTTON_LEFT ? 0 : e.button.button == SDL_BUTTON_RIGHT ? 1 : 2;
                 mouse_btn[b] = d;
@@ -390,7 +397,7 @@ K(SetCursorPos) {
     int x = (int32_t)a[0], y = (int32_t)a[1];
     if (x < 0) x = 0; if (y < 0) y = 0; if (x >= disp_w) x = disp_w - 1; if (y >= disp_h) y = disp_h - 1;
     mouse_x = x; mouse_y = y;
-    if (nwins && wins[0].sdl) {
+    if (nwins && wins[0].sdl && !inj) {
         int ww, wh; SDL_GetWindowSize(wins[0].sdl, &ww, &wh);
         double sc = fmin((double)ww / disp_w, (double)wh / disp_h);
         double ox = (ww - disp_w * sc) / 2, oy = (wh - disp_h * sc) / 2;

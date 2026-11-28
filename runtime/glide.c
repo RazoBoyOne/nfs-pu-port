@@ -322,8 +322,49 @@ static bool culled(uint32_t a, uint32_t b, uint32_t c) {
 static bool dirty = true;
 static void begin_draw(void) { gl_setup(); if (dirty) { glUseProgram(prog); apply_state(); dirty = false; } }
 
+/* debug: NFS_DRAWLOG=<frame> writes every triangle of that frame (screen box, textures, combine
+   state, first vertex) to NFS_DRAWLOG_FILE (default /tmp/nfs_drawlog.txt) */
+static int drawlog_frame = -2, swap_count;
+static FILE *drawlog;
+static void drawlog_tri(uint32_t v0, uint32_t v1, uint32_t v2) {
+    if (drawlog_frame == -2) { const char *e = getenv("NFS_DRAWLOG"); drawlog_frame = e ? atoi(e) : -1; }
+    if (swap_count != drawlog_frame) { if (drawlog && swap_count > drawlog_frame) { fclose(drawlog); drawlog = NULL; drawlog_frame = -1; } return; }
+    if (!drawlog) { const char *f = getenv("NFS_DRAWLOG_FILE"); drawlog = fopen(f ? f : "/tmp/nfs_drawlog.txt", "w"); if (!drawlog) { drawlog_frame = -1; return; } }
+    uint32_t v[3] = {v0, v1, v2}; float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (int i = 0; i < 3; i++) { float x = rdf(v[i] + off_xy), y = rdf(v[i] + off_xy + 4); x0 = fminf(x0, x); x1 = fmaxf(x1, x); y0 = fminf(y0, y); y1 = fmaxf(y1, y); }
+    fprintf(drawlog, "box %.0f,%.0f-%.0f,%.0f", x0, y0, x1, y1);
+    for (int t = 0; t < 2; t++) {   /* each texture once, as PPM (alpha as a second image) next to the log */
+        GTex *x = bound[t]; static uint32_t done[512]; static int nd;
+        if (!x || off_st[t] < 0) continue;
+        int k; for (k = 0; k < nd && done[k] != x->id; k++) {}
+        if (k < nd || nd == 512) continue;
+        done[nd++] = x->id;
+        const char *f = getenv("NFS_DRAWLOG_FILE"); char path[1200];
+        uint8_t *px = malloc((size_t)x->w * x->h * 4);
+        glActiveTexture(GL_TEXTURE0 + t); glBindTexture(GL_TEXTURE_2D, x->id);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        glActiveTexture(GL_TEXTURE0);
+        snprintf(path, sizeof path, "%s.tex_%x.ppm", f ? f : "/tmp/nfs_drawlog", x->addr);
+        FILE *o = fopen(path, "wb");
+        if (o) { fprintf(o, "P6 %d %d 255\n", x->w, x->h * 2);
+                 for (int i = 0; i < x->w * x->h; i++) fwrite(px + 4 * i, 1, 3, o);
+                 for (int i = 0; i < x->w * x->h; i++) { uint8_t a3[3] = {px[4 * i + 3], px[4 * i + 3], px[4 * i + 3]}; fwrite(a3, 1, 3, o); }
+                 fclose(o); }
+        free(px);
+    }
+    for (int t = 0; t < 2; t++) { GTex *x = bound[t]; if (x && off_st[t] >= 0) fprintf(drawlog, " t%d=%x:%dx%d f%x lod%d-%d mip%d", t, x->addr, x->w, x->h, x->fmt, x->large_log2, x->small_log2, mip_mode[t]); }
+    fprintf(drawlog, " cc=%d,%d,%d,%d,%d ac=%d,%d,%d,%d,%d tc0=%d,%d,%d,%d tc1=%d,%d,%d,%d chroma=%d at=%d",
+            cc.func, cc.factor, cc.local, cc.other, cc.invert, ac.func, ac.factor, ac.local, ac.other, ac.invert,
+            tc[0].rgb_func, tc[0].rgb_factor, tc[0].a_func, tc[0].a_factor, tc[1].rgb_func, tc[1].rgb_factor, tc[1].a_func, tc[1].a_factor, chroma_on, alpha_test_func);
+    if (off_pargb >= 0) fprintf(drawlog, " argb=%08x", rd32(v0 + off_pargb));
+    if (off_rgb >= 0) fprintf(drawlog, " rgb=%.0f,%.0f,%.0f", rdf(v0 + off_rgb), rdf(v0 + off_rgb + 4), rdf(v0 + off_rgb + 8));
+    if (off_a >= 0) fprintf(drawlog, " a=%.0f", rdf(v0 + off_a));
+    for (int i = 0; i < 3; i++) if (off_st[0] >= 0) fprintf(drawlog, " st=%.3g,%.3g/%.3g", rdf(v[i] + off_st[0]), rdf(v[i] + off_st[0] + 4), off_w >= 0 ? rdf(v[i] + off_w) : 0);
+    fputc('\n', drawlog);
+}
 K(grDrawTriangle) {
     begin_draw();
+    if (drawlog_frame != -1) drawlog_tri(a[0], a[1], a[2]);
     if (culled(a[0], a[1], a[2])) return 0;
     glBegin(GL_TRIANGLES); emit(a[0]); emit(a[1]); emit(a[2]); glEnd();
     return 0;
@@ -476,6 +517,7 @@ K(grBufferClear) {   /* (color ARGB, alpha, depth) */
 }
 K(grBufferSwap) {
     gl_setup();
+    swap_count++;
     glUseProgram(0);
     glDisable(GL_SCISSOR_TEST);
     glide_gl_present();
@@ -541,7 +583,11 @@ K(grTexCalcMemRequired) {   /* (small_lod, large_lod, aspect, fmt) */
 }
 K(grTexMinAddress) { return 0; }
 K(grTexMaxAddress) { return TMU_MEM - 8; }
-K(grTexDownloadTable) { if (a[0] == 2 || a[0] == 3) memcpy(palette, MEM + a[1], sizeof palette); return 0; }
+K(grTexDownloadTable) {
+    static int n; if (n++ < 5) LOG("grTexDownloadTable type %u", a[0]);
+    if (a[0] == 2 || a[0] == 3) memcpy(palette, MEM + a[1], sizeof palette);
+    return 0;
+}
 
 static void decode(uint8_t *out, uint32_t src, int n, int fmt) {
     for (int i = 0; i < n; i++) {
@@ -588,6 +634,7 @@ K(grTexDownloadMipMap) {   /* (tmu, start, evenOdd, info*) */
     int small = (int32_t)rd32(info), large = (int32_t)rd32(info + 4), aspect = (int32_t)rd32(info + 8), fmt = rd32(info + 12);
     uint32_t data = rd32(info + 16);
     GTex *t = tex_at(a[0] & 1, a[1], true);
+    { static uint32_t seen; if (!(seen & (1u << (fmt & 31)))) { seen |= 1u << (fmt & 31); LOG("Glide texture format %#x first used (%dx%d)", fmt, lod_w(large, aspect), lod_h(large, aspect)); } }
     t->small_log2 = small; t->large_log2 = large; t->aspect_log2 = aspect; t->fmt = fmt;
     t->w = lod_w(large, aspect); t->h = lod_h(large, aspect);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->id);
@@ -647,7 +694,7 @@ K(grTexDownloadMipMapLevelPartial) {   /* (tmu, start, thisLod, largeLod, aspect
 K(grTexSource) {   /* (tmu, start, evenOdd, info*) */
     int tmu = a[0] & 1;
     GTex *t = tex_at(tmu, a[1], false);
-    if (!t) { LOG("grTexSource: nothing downloaded at tmu %d address %#x", tmu, a[1]); }
+    if (!t) { static int n; if (n++ < 20) LOG("grTexSource: nothing downloaded at tmu %d address %#x", tmu, a[1]); }
     bound[tmu] = t;
     dirty = true;
     return 0;
