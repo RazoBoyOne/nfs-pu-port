@@ -407,14 +407,32 @@ static int RES[][2] = {{320, 200}, {320, 240}, {400, 256}, {512, 384}, {640, 200
     {800, 600}, {960, 720}, {856, 480}, {512, 256}, {1024, 768}, {1280, 1024}, {1600, 1200}, {400, 300}, {1152, 864},
     {1280, 960}, {1600, 1024}, {1792, 1344}, {1856, 1392}, {1920, 1440}, {2048, 1536}, {2048, 2048}};
 #define NRES (int)(sizeof RES / sizeof *RES)
+#include <objc/runtime.h>
+#include <objc/message.h>
+typedef struct { double top, left, bottom, right; } EdgeInsets;
+typedef struct { double x, y, w, h; } Rect4;
+static double screen_visible_aspect(void) {
+    id cls = (id)objc_getClass("NSScreen");
+    id scr = cls ? ((id (*)(id, SEL))objc_msgSend)(cls, sel_registerName("mainScreen")) : NULL;
+    if (scr) {
+        Rect4 f = ((Rect4 (*)(id, SEL))objc_msgSend)(scr, sel_registerName("frame"));
+        EdgeInsets in = {0, 0, 0, 0};
+        if (class_respondsToSelector(object_getClass(scr), sel_registerName("safeAreaInsets")))
+            in = ((EdgeInsets (*)(id, SEL))objc_msgSend)(scr, sel_registerName("safeAreaInsets"));
+        double h = f.h - in.top - in.bottom, w = f.w - in.left - in.right;
+        if (w > 0 && h > 0) return w / h;
+    }
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    return dm && dm->h ? (double)dm->w / dm->h : 16.0 / 10.0;
+}
 /* The Glide driver's only wide mode (856x480, 16:9) is resized to the Mac display's shape at height
    480: the game lists it in its menu and lays out its HUD for it, so a wide screen gets no black
    bars and a large HUD (the image itself is rendered at window resolution anyway). */
 void glide_set_wide_mode(uint32_t driver_base) {
-    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-    double aspect = dm && dm->h ? (double)dm->w / dm->h : 16.0 / 10.0;
+    /* the visible full-screen area: on MacBooks with a notch macOS puts full-screen apps below it */
+    double aspect = screen_visible_aspect();
     const char *e = getenv("NFS_WIDE_ASPECT"); if (e && atof(e) > 1) aspect = atof(e);
-    int h = 480, w = (int)(h * aspect / 8 + 0.5) * 8;
+    int h = 480, w = (int)(h * aspect / 4 + 0.5) * 4;
     if (w < 640) return;   /* not a wide display */
     uint32_t rec = driver_base + 0x140e0 + 40 * 10;   /* THRASH mode 11 = Glide resolution 0xa */
     if (rd32(rec + 16) != 856 || rd32(rec + 20) != 480 || rd32(driver_base + 0x14410 + 4 * 11) != 0xa) {
