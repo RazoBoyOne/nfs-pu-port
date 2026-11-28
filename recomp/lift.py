@@ -108,6 +108,12 @@ def lift(ins):
     if m.startswith('lock '):
         m = m[5:]
 
+    if m in ('emms', 'femms'):
+        return "{ c->tagempty = 0xffu; }"   # exact: marks all x87 registers empty
+    groups = {ins.group_name(g) for g in ins.groups}
+    if groups & {'mmx', '3dnow', 'sse1', 'sse2', 'sse3', 'ssse3', 'sse41', 'sse42', 'avx'}:
+        raise Unsupported(f"SIMD {ins.mnemonic}")   # game is told via cpuid that there is no SIMD
+
     if m in NOPS:
         return "{ }"
 
@@ -239,7 +245,7 @@ def lift(ins):
     elif m == 'rdtsc':
         E.append("rt_rdtsc(c);")
     else:
-        s = lift_string(m)
+        s = lift_string(m, ins)
         if s is None:
             raise Unsupported(m)
         E.append(s)
@@ -358,7 +364,12 @@ def lift_bt(x, m, ops):
     return E
 
 
-def lift_string(m):
+STRING_OPCODES = {0xa4, 0xa5, 0xa6, 0xa7, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf}
+
+
+def lift_string(m, ins=None):
+    if ins is not None and ins.opcode[0] not in STRING_OPCODES:
+        return None   # e.g. SSE2 movsd/cmpsd share the mnemonic
     rep = None
     if m.startswith(('rep ', 'repe ', 'repne ')):
         rep, m = m.split(' ', 1)
@@ -435,7 +446,7 @@ def lift_x87(ins):
                 if reg == 3:
                     E.append("fpop(c);")
             else:
-                E.append("ST(0) = fpr(c, " + OPS_ST0[reg].format(a='ST(0)', b='s') + ");")
+                E.append("ST(0) = farith(c, " + OPS_ST0[reg].format(a='ST(0)', b='s') + ", ST(0), s);")
         elif op == 0xd9:
             if reg == 0: E.append(f"fpush(c, rdf32({A}));")
             elif reg == 2: E.append(f"wrf32({A}, ST(0));")
@@ -477,7 +488,7 @@ def lift_x87(ins):
         if reg in (2, 3):
             E.append(f"fcompare(c, ST(0), {si});" + (" fpop(c);" if reg == 3 else ""))
         else:
-            E.append("ST(0) = fpr(c, " + OPS_ST0[reg].format(a='ST(0)', b=si) + ");")
+            E.append("ST(0) = farith(c, " + OPS_ST0[reg].format(a='ST(0)', b=si) + f", ST(0), {si});")
     elif op in (0xdc, 0xde):
         if reg in (2, 3):
             if op == 0xde and modrm == 0xd9:
@@ -487,7 +498,7 @@ def lift_x87(ins):
             else:
                 bad()
         else:
-            E.append(f"{si} = fpr(c, " + OPS_STI[reg].format(a=si, b='ST(0)') + ");")
+            E.append(f"{si} = farith(c, " + OPS_STI[reg].format(a=si, b='ST(0)') + f", {si}, ST(0));")
             if op == 0xde:
                 E.append("fpop(c);")
     elif op == 0xd9:
@@ -503,16 +514,17 @@ def lift_x87(ins):
         elif modrm == 0xe4: E.append("fcompare(c, ST(0), 0.0);")
         elif modrm == 0xe5: E.append("fxam(c);")
         elif modrm in CONSTS: E.append(f"fpush(c, {CONSTS[modrm]});")
-        elif modrm == 0xf0: E.append("ST(0) = FNEAR(exp2(ST(0)) - 1.0);")
-        elif modrm == 0xf1: E.append("ST(1) = FNEAR(ST(1) * log2(ST(0))); fpop(c);")
-        elif modrm == 0xf2: E.append("ST(0) = FNEAR(tan(ST(0))); fpush(c, 1.0); c->cc &= ~FC2;")
-        elif modrm == 0xf3: E.append("ST(1) = FNEAR(atan2(ST(1), ST(0))); fpop(c);")
+        elif modrm == 0xf0: E.append("ST(0) = funary(FNEAR(exp2(ST(0)) - 1.0), ST(0));")
+        elif modrm == 0xf1: E.append("{ double r = FNEAR(ST(1) * log2(ST(0))); ST(1) = r != r ? x87_nan2(ST(0), ST(1)) : r; } fpop(c);")
+        elif modrm == 0xf2: E.append("ST(0) = funary(FNEAR(tan(ST(0))), ST(0)); fpush(c, 1.0); c->cc &= ~FC2;")
+        elif modrm == 0xf3: E.append("{ double r = FNEAR(atan2(ST(1), ST(0))); ST(1) = r != r ? x87_nan2(ST(0), ST(1)) : r; } fpop(c);")
         elif modrm == 0xf8: E.append("fprem(c);")
-        elif modrm == 0xfa: E.append("ST(0) = fpr(c, sqrt(ST(0)));")
-        elif modrm == 0xfc: E.append("ST(0) = nearbyint(ST(0));")
-        elif modrm == 0xfd: E.append("ST(0) = ldexp(ST(0), (int)fmax(fmin(trunc(ST(1)), 100000.0), -100000.0));")
-        elif modrm == 0xfe: E.append("ST(0) = FNEAR(sin(ST(0))); c->cc &= ~FC2;")
-        elif modrm == 0xff: E.append("ST(0) = FNEAR(cos(ST(0))); c->cc &= ~FC2;")
+        elif modrm == 0xf5: E.append("fprem1(c);")
+        elif modrm == 0xfa: E.append("ST(0) = fpr(c, funary(sqrt(ST(0)), ST(0)));")
+        elif modrm == 0xfc: E.append("ST(0) = funary(nearbyint(ST(0)), ST(0));")
+        elif modrm == 0xfd: E.append("{ double r = ldexp(ST(0), (int)fmax(fmin(trunc(ST(1)), 100000.0), -100000.0)); ST(0) = (r != r || isnan(ST(1))) ? x87_nan2(ST(0), ST(1)) : r; }")
+        elif modrm == 0xfe: E.append("ST(0) = funary(FNEAR(sin(ST(0))), ST(0)); c->cc &= ~FC2;")
+        elif modrm == 0xff: E.append("ST(0) = funary(FNEAR(cos(ST(0))), ST(0)); c->cc &= ~FC2;")
         else: bad()
     elif op == 0xdb:
         if modrm == 0xe2: pass                       # fnclex: exception flags are not modelled

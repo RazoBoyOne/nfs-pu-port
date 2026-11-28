@@ -10,12 +10,15 @@ non-overlapping code, and we report everything we reject.
 
 usage: discover.py Porsche.exe ghidra_functions.tsv out.json
 """
-import sys, json, collections
+import sys, os, json, collections
 import pefile
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_INVALID
 
 exe, ghidra_tsv, out_path = sys.argv[1:4]
+# addresses proven (by an earlier run) to be data referenced through a
+# displacement; never seed them as functions. Filled automatically below.
+BLACKLIST = {int(x, 16) for x in sys.argv[4].split(',')} if len(sys.argv) > 4 and sys.argv[4] else set()
 pe = pefile.PE(exe)
 BASE = pe.OPTIONAL_HEADER.ImageBase
 img = pe.get_memory_mapped_image()
@@ -47,6 +50,8 @@ insn_at = {}          # address -> (size, mnemonic)
 owner = {}            # every byte covered by a decoded instruction -> insn start
 provenance = {}       # insn start -> (seed entry, seed source)
 functions = set()
+entry_sources = collections.defaultdict(set)   # entry -> {'entry','call','ghidra','reloc-pointer','unreferenced','pointer-into-code'}
+pointer_slots = collections.defaultdict(set)   # code address -> relocated slots holding it
 jump_tables = {}      # table address -> list of targets
 problems = collections.defaultdict(list)
 
@@ -112,6 +117,8 @@ def reloc_mismatch(ins):
 
 data_bytes = set()   # bytes known to be jump-table data
 data_refs = set()    # code-section addresses that instructions read/write as data
+disp_slots = set()   # relocated slots that are memory displacements: always data references
+imm_slots = set()    # relocated slots that are 32-bit immediates: may be code pointers
 
 def m_is_not_jmp(ins):
     return ins.mnemonic != 'jmp'
@@ -120,6 +127,7 @@ def explore(entry, provisional, source=''):
     """Recursive descent from entry. With provisional=True, nothing is
     committed unless the whole reachable body decodes cleanly."""
     local_insn, local_owner, local_calls, local_tables = {}, {}, set(), {}
+    local_disp, local_imm = set(), set()
     work, seen = [entry], set()
     while work:
         va = work.pop()
@@ -140,6 +148,10 @@ def explore(entry, provisional, source=''):
                 who = provenance.get(o, ('?', '?')) if o is not None else ('self', '')
                 return f"overlaps another instruction at {va:#x} (owned by insn {o and hex(o)} from seed {who[0] if isinstance(who[0], str) else hex(who[0])}/{who[1]})"
             seen.add(va)
+            if ins.disp_size == 4:
+                local_disp.add(va + ins.disp_offset)
+            if ins.imm_size == 4:
+                local_imm.add(va + ins.imm_offset)
             for op in ins.operands:
                 if op.type == X86_OP_MEM and is_code(op.mem.disp & 0xffffffff) and m_is_not_jmp(ins):
                     data_refs.add(op.mem.disp & 0xffffffff)
@@ -184,17 +196,21 @@ def explore(entry, provisional, source=''):
     for a in local_insn:
         provenance[a] = (entry, source)
     jump_tables.update(local_tables)
+    disp_slots.update(local_disp)
+    imm_slots.update(local_imm)
     for t, cases in local_tables.items():
         for i in cases:
             data_bytes.update(range(t + 4 * i, t + 4 * i + 4))
     return local_calls
 
 def add_function(va, source, provisional):
+    entry_sources[va].add(source)
     if va in functions:
         return True
     res = explore(va, provisional, source)
     if isinstance(res, str):
         problems[source].append((va, res))
+        entry_sources[va].discard(source)
         return False
     functions.add(va)
     pending.extend((c, 'call', False) for c in res)
@@ -213,18 +229,46 @@ drain()
 for line in open(ghidra_tsv).read().splitlines()[1:]:
     pending.append((int(line.split('\t')[0], 16), 'ghidra', True))
 drain()
-# 3. Every relocated pointer into code (vtables, callbacks, push offset func, ...),
-#    except jump-table entries, which are case labels inside a function.
+# 3. Relocated pointers into code (vtables, callbacks, push offset func, ...).
+#    A relocated value is a possible function pointer only when it is an
+#    immediate operand or sits in data. Memory displacements ([table + eax])
+#    are data references (e.g. byte-index switch tables in .text) and
+#    jump-table entries are case labels: neither starts a function.
+def pointer_candidates(allow_uncovered_text):
+    jt = {t + 4 * i for t, cases in jump_tables.items() for i in cases}
+    for slot in sorted(reloc_slots):
+        v = dword(slot)
+        if not is_code(v) or slot in jt or slot in disp_slots:
+            continue
+        if is_code(slot) and slot not in imm_slots:
+            if slot in owner or not allow_uncovered_text:
+                continue   # inside an instruction but not its immediate, or not decided yet
+        yield slot, v
+
+seeded_from = {}
+tried = set()
+def seed_pointers(allow_uncovered_text):
+    n = 0
+    for slot, v in pointer_candidates(allow_uncovered_text):
+        pointer_slots[v].add(slot)
+        if v in functions or v in tried or v in BLACKLIST:
+            continue
+        tried.add(v)
+        seeded_from.setdefault(v, slot)
+        if v not in insn_at:
+            pending.append((v, 'reloc-pointer', True)); n += 1
+        else:
+            # pointer to an already-decoded instruction: must be callable indirectly
+            functions.add(v); entry_sources[v].add('pointer-into-code'); n += 1
+    drain()
+    return n
+
+while seed_pointers(False):
+    pass
+# every seed must still be justified now that all code is decoded
+wrong = [(hex(v), hex(sl)) for v, sl in seeded_from.items() if sl in disp_slots or (is_code(sl) and sl in owner and sl not in imm_slots)]
+print(f"pointer seeds later found to be data references: {len(wrong)} (must be 0) {wrong[:5]}")
 jt_slots = {t + 4 * i for t, cases in jump_tables.items() for i in cases}
-for slot in sorted(reloc_slots):
-    v = dword(slot)
-    if is_code(v) and slot not in jt_slots and v not in insn_at:
-        pending.append((v, 'reloc-pointer', True))
-    elif is_code(v) and v in insn_at and v not in functions and slot not in jt_slots:
-        # pointer to an already-decoded instruction that is not yet an entry:
-        # still must be callable indirectly -> register as an extra entry.
-        functions.add(v)
-drain()
 
 # 4. Unreferenced but valid-looking code (dead library code). Harmless to
 #    include; skipped when the gap holds pointers or is referenced as data.
@@ -250,7 +294,9 @@ def gap_starts():
             a = b
 unreferenced_seeds = 0
 for start, end in list(gap_starts()):
-    if start in data_refs or any(r in reloc_slots for r in range(start, end)):
+    # Relocations inside the gap are fine: explore() accepts the code only if
+    # every relocation lands exactly on an address field of an instruction.
+    if start in data_refs:
         continue
     if any(d in data_refs for d in range(start, end)):
         continue
@@ -258,6 +304,19 @@ for start, end in list(gap_starts()):
     pending.append((start, 'unreferenced', True))
 drain()
 print(f"unreferenced gap seeds tried: {unreferenced_seeds}")
+
+# 3b. Pointers stored in data tables inside .text (only now, when all code
+#     reachable any other way is decoded, can such a slot be told apart from
+#     an instruction field).
+while seed_pointers(False) or seed_pointers(True):
+    pass
+wrong = [(hex(v), hex(sl)) for v, sl in seeded_from.items() if sl in disp_slots or (is_code(sl) and sl in owner and sl not in imm_slots)]
+print(f"pointer seeds that are data references after all: {len(wrong)} (must be 0) {wrong[:5]}")
+if wrong and __name__ == '__main__':
+    # restart from scratch without them: their bogus decoding may have hidden real code
+    bl = sorted(BLACKLIST | {int(v, 16) for v, _ in wrong})
+    print(f"restarting discovery with {len(bl)} blacklisted seeds", flush=True)
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), exe, ghidra_tsv, out_path, ','.join(hex(b) for b in bl)])
 
 jt_slots = {t + 4 * i for t, cases in jump_tables.items() for i in cases}
 
@@ -278,8 +337,27 @@ print(f"relocated slots inside instructions but not an address field: {len(cover
 print(f"relocated slots in code: {sum(1 for r in reloc_slots if is_code(r))}, unexplained: {len(unexplained)}")
 code_bytes = sum(hi - lo for lo, hi in CODE)
 covered = sum(s for s, _ in insn_at.values())
+# Final classification. Primary entries start real functions; jumps to them
+# from other functions are tail calls. Secondary entries are addresses inside
+# code that are only reachable indirectly (pointers into a function) or that
+# turned out to be switch case labels: they get their own C function for
+# indirect calls, but local jumps to them stay gotos.
+def is_primary(f):
+    src = entry_sources[f] - {'pointer-into-code'}
+    if src & {'entry', 'call', 'ghidra', 'unreferenced'}:
+        return True
+    if 'reloc-pointer' in src:
+        return any(sl not in jt_slots and sl not in disp_slots for sl in pointer_slots[f])
+    return False
+primary = sorted(f for f in functions if is_primary(f))
+secondary = sorted(f for f in functions if not is_primary(f))
+print(f"primary entries: {len(primary)}  secondary entries: {len(secondary)}")
 result = {
+    "blacklisted_seeds": [f"{b:#x}" for b in sorted(BLACKLIST)],
     "functions": sorted(functions),
+    "primary": primary,
+    "secondary": secondary,
+    "sources": {f"{f:#x}": sorted(entry_sources[f]) for f in sorted(functions)},
     "jump_tables": {f"{k:#x}": {str(i): t for i, t in v.items()} for k, v in sorted(jump_tables.items())},
     "unexplained_code_relocs": [f"{a:#x}" for a in unexplained],
     "rejected": {k: [(f"{a:#x}", why) for a, why in v] for k, v in problems.items()},

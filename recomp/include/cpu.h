@@ -35,12 +35,17 @@ typedef struct CPU {
     uint32_t tagempty;                    /* bit p set = physical register p is empty */
     uint32_t cw;                          /* control word */
     uint32_t cc;                          /* status word condition bits C0..C3 (mask 0x4700) */
+    uint32_t ret_to;                      /* return address popped by the last `ret` */
 } CPU;
 
 extern uint8_t *MEM; /* base of the 4 GB guest address space */
 
 void guest_abort(CPU *c, uint32_t eip, const char *why) __attribute__((noreturn));
 void rt_cpuid(CPU *c);
+/* call or jump to an arbitrary guest address (indirect call, callback, import thunk) */
+void dispatch(CPU *c, uint32_t target);
+/* a `ret` returned somewhere other than the instruction after the call */
+void ret_mismatch(CPU *c, uint32_t expected) __attribute__((noreturn));
 void rt_rdtsc(CPU *c);
 
 /* ---- memory ---- */
@@ -154,12 +159,44 @@ static inline int cond(CPU *c, int cc) {
 #define FCC (FC0 | FC1 | FC2 | FC3)
 #define ST(i) c->st[(c->top + (i)) & 7]
 
+/* x87 NaN results (Intel SDM vol.1 4.8.3.5, table 4-7): an invalid operation
+   without NaN operands gives the negative "real indefinite"; otherwise the NaN
+   operand (quieted) propagates, the larger significand winning between two. */
+static inline uint64_t dbits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
+static inline double bitsd(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
+#define REAL_INDEFINITE 0xfff8000000000000ull
+static inline double x87_nan1(double a) {
+    return isnan(a) ? bitsd(dbits(a) | (1ull << 51)) : bitsd(REAL_INDEFINITE);
+}
+static inline double x87_nan2(double a, double b) {
+    if (isnan(a) && isnan(b)) {
+        uint64_t ma = dbits(a) & 0x000fffffffffffffull, mb = dbits(b) & 0x000fffffffffffffull;
+        int qa = (ma >> 51) & 1, qb = (mb >> 51) & 1;
+        if (qa != qb) return bitsd(dbits(qa ? a : b) | (1ull << 51));   /* SNaN+QNaN -> the QNaN */
+        uint64_t sa = ma & ~(1ull << 51), sb = mb & ~(1ull << 51);
+        double w = sa > sb ? a : sb > sa ? b : (signbit(a) ? b : a);   /* tie: the positive one */
+        return bitsd(dbits(w) | (1ull << 51));
+    }
+    if (isnan(a)) return x87_nan1(a);
+    if (isnan(b)) return x87_nan1(b);
+    return bitsd(REAL_INDEFINITE);
+}
+static inline double fpr(CPU *c, double v);
+/* arithmetic result: x87 NaN rules, then precision control */
+static inline double farith(CPU *c, double r, double a, double b) {
+    if (__builtin_expect(r != r, 0)) r = x87_nan2(a, b);
+    return fpr(c, r);
+}
+static inline double funary(double r, double a) {
+    return __builtin_expect(r != r, 0) ? x87_nan1(a) : r;
+}
+
 static inline void fpush(CPU *c, double v) {
     c->top = (c->top - 1) & 7; c->st[c->top] = v; c->tagempty &= ~(1u << c->top);
 }
 static inline void fpop(CPU *c) { c->tagempty |= 1u << c->top; c->top = (c->top + 1) & 7; }
 /* precision control: PC=00 rounds results to single precision */
-static inline double fpr(CPU *c, double v) { return (c->cw & 0x300u) == 0 ? (double)(float)v : v; }
+static inline double fpr(CPU *c, double v) { return ((c->cw & 0x300u) == 0 && v == v) ? (double)(float)v : v; }  /* NaNs pass unrounded */
 /* host rounding mode mirrors x87 RC so arithmetic, casts and rint() round like the FPU */
 static inline void fsync_round(CPU *c) {
     static const int m[4] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
@@ -195,14 +232,17 @@ static inline double rdf80(uint32_t a) {
     uint64_t m; uint16_t se;
     memcpy(&m, MEM + a, 8); memcpy(&se, MEM + a + 8, 2);
     int neg = se >> 15, e = se & 0x7fff; double v;
-    if (e == 0x7fff) v = (m << 1) ? NAN : INFINITY;
+    if (e == 0x7fff) {
+        if (m << 1) return bitsd(((uint64_t)neg << 63) | (0x7ffull << 52) | ((m & 0x7fffffffffffffffull) >> 11));
+        v = INFINITY;
+    }
     else if (e == 0) v = ldexp((double)m, -16382 - 63);
     else v = ldexp((double)m, e - 16383 - 63);
     return neg ? -v : v;
 }
 static inline void wrf80(uint32_t a, double v) {
     uint64_t m = 0; uint16_t se = signbit(v) ? 0x8000 : 0;
-    if (isnan(v)) { m = 0xc000000000000000ull; se |= 0x7fff; }
+    if (isnan(v)) { m = 0x8000000000000000ull | ((dbits(v) & 0x000fffffffffffffull) << 11); se |= 0x7fff; }
     else if (isinf(v)) { m = 0x8000000000000000ull; se |= 0x7fff; }
     else if (v != 0) { int e; double f = frexp(fabs(v), &e); m = (uint64_t)ldexp(f, 64); se |= (uint16_t)(e - 1 + 16383); }
     memcpy(MEM + a, &m, 8); memcpy(MEM + a + 8, &se, 2);
@@ -253,6 +293,9 @@ static inline void fxam(CPU *c) {
     c->cc = (c->cc & ~FCC) | r;
 }
 static inline void fprem(CPU *c) {
+    if (isnan(ST(0)) || isnan(ST(1)) || isinf(ST(0)) || ST(1) == 0) {
+        ST(0) = x87_nan2(ST(0), ST(1)); c->cc &= ~FC2; return;
+    }
     /* complete remainder (fmod is exact); the x87 loop `fprem; fnstsw; sahf; jp`
        reaches the same value. C1,C3,C0 = quotient bits 0,1,2, computed exactly
        from fmod(a, 8b) so they stay right even for huge quotients. */
@@ -264,6 +307,20 @@ static inline void fprem(CPU *c) {
     if (q & 1) cc |= FC1;
     if (q & 2) cc |= FC3;
     if (q & 4) cc |= FC0;
+    c->cc = (c->cc & ~FCC) | cc;
+    ST(0) = r;
+}
+static inline void fprem1(CPU *c) {
+    if (isnan(ST(0)) || isnan(ST(1)) || isinf(ST(0)) || ST(1) == 0) {
+        ST(0) = x87_nan2(ST(0), ST(1)); c->cc &= ~FC2; return;
+    }
+    /* IEEE remainder (quotient rounded to nearest even); remainder() is exact */
+    double a = ST(0), b = ST(1);
+    int q; double r = remquo(a, b, &q);
+    uint32_t qb = (uint32_t)(q < 0 ? -q : q) & 7, cc = 0;
+    if (qb & 1) cc |= FC1;
+    if (qb & 2) cc |= FC3;
+    if (qb & 4) cc |= FC0;
     c->cc = (c->cc & ~FCC) | cc;
     ST(0) = r;
 }

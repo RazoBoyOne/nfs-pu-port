@@ -76,7 +76,8 @@ src = [f'#include "cpu.h"', '#include <setjmp.h>', '#include <sys/mman.h>',
        'uint8_t *MEM; static jmp_buf jb;',
        'void guest_abort(CPU *c, uint32_t eip, const char *why) { c->eip_fault = eip; longjmp(jb, 1); }',
        'void rt_cpuid(CPU *c) {} void rt_rdtsc(CPU *c) {}',
-       'uint8_t *t_init(void) { MEM = mmap(0, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return MEM; }',
+       'unsigned t_sizeof_cpu(void) { return sizeof(CPU); }',
+       'uint8_t *t_init(void) { MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return MEM; }',
        'uint32_t t_flags(CPU *c) { return get_eflags(c); }']
 for k, (ins, code) in enumerate(lifted):
     src.append(f'static void t_{k}(CPU *c) /* {ins.address:#x}: {ins.mnemonic} {ins.op_str} */\n{code}')
@@ -91,9 +92,10 @@ subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-Wno-unused-variable', '-I'
 class CPU(ctypes.Structure):
     _fields_ = ([('r', ctypes.c_uint32 * 8)] + [(n, ctypes.c_uint32) for n in
                 ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
-                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc')])
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')])
 
 T = ctypes.CDLL(lib)
+assert T.t_sizeof_cpu() == ctypes.sizeof(CPU), "CPU struct layout differs between C and ctypes"
 T.t_init.restype = ctypes.c_void_p
 T.t_flags.restype = ctypes.c_uint32
 MEMP = T.t_init()

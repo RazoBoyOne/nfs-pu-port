@@ -66,7 +66,8 @@ src = ['#include "cpu.h"', '#include <setjmp.h>', '#include <sys/mman.h>',
        'uint8_t *MEM; static jmp_buf jb;',
        'void guest_abort(CPU *c, uint32_t eip, const char *why) { c->eip_fault = eip; longjmp(jb, 1); }',
        'void rt_cpuid(CPU *c) {} void rt_rdtsc(CPU *c) {}',
-       'uint8_t *t_init(void) { MEM = mmap(0, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return MEM; }']
+       'unsigned t_sizeof_cpu(void) { return sizeof(CPU); }',
+       'uint8_t *t_init(void) { MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return MEM; }']
 for k, (ins, code, f) in enumerate(lifted):
     src.append(f'static void t_{k}(CPU *c) /* {ins.address:#x}: {ins.mnemonic} {ins.op_str} */\n{code}')
 src.append('typedef void (*tf)(CPU *);')
@@ -80,9 +81,10 @@ subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-frounding-math', '-ffp-con
 class CPU(ctypes.Structure):
     _fields_ = ([('r', ctypes.c_uint32 * 8)] +
                 [(n, ctypes.c_uint32) for n in ('fop', 'fres', 'fa', 'fb', 'fsz', 'fcf', 'fexp', 'df', 'fs_base', 'eip_fault')] +
-                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc')])
+                [('st', ctypes.c_double * 8)] + [(n, ctypes.c_uint32) for n in ('top', 'tagempty', 'cw', 'cc', 'ret_to')])
 
-T = ctypes.CDLL(lib); T.t_init.restype = ctypes.c_void_p
+T = ctypes.CDLL(lib)
+assert T.t_sizeof_cpu() == ctypes.sizeof(CPU), "CPU struct layout differs between C and ctypes"; T.t_init.restype = ctypes.c_void_p
 MEMP = T.t_init()
 
 SCRATCH, SCRATCH_SZ = 0x20000000, 0x20000
@@ -106,7 +108,11 @@ def f80_to_float(mant, exp):
     sign = -1.0 if exp & 0x8000 else 1.0
     e = exp & 0x7fff
     if e == 0x7fff:
-        return math.nan if (mant << 1) & ((1 << 64) - 1) else sign * math.inf
+        if (mant << 1) & ((1 << 64) - 1):
+            if mant & 0x7ff: return None
+            frac = (mant & ((1 << 63) - 1)) >> 11
+            return struct.unpack('<d', struct.pack('<Q', ((exp & 0x8000) << 48) | (0x7ff << 52) | frac))[0]
+        return sign * math.inf
     if mant == 0:
         return sign * 0.0
     if mant & 0x7ff:          # more than 53 significant bits: not a double
@@ -120,7 +126,14 @@ def bits(v):
 CWS = [0x27f, 0x27f, 0x27f, 0x07f, 0x07f, 0xe7f, 0x67f, 0xa7f, 0x07f | 0xc00]
 TRANSC = {(0xd9, 0xf0), (0xd9, 0xf1), (0xd9, 0xf2), (0xd9, 0xf3), (0xd9, 0xfe), (0xd9, 0xff)}
 
+SPECIALS = [math.inf, -math.inf, 0.0, -0.0,
+            struct.unpack('<d', struct.pack('<Q', 0x7ff8000000000000))[0],
+            struct.unpack('<d', struct.pack('<Q', 0xfff8000000000000))[0],
+            struct.unpack('<d', struct.pack('<Q', 0x7ff8123456789abc & ~0x7ff))[0],
+            struct.unpack('<d', struct.pack('<Q', 0xfffc000000000800))[0]]
 def rval(kind=None):
+    if rng.random() < 0.06:
+        return rng.choice(SPECIALS)
     k = rng.randrange(10)
     if k == 0: return rng.choice([0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 3.0, 10.0, 100.0, 65536.0])
     if k == 1: return float(rng.randrange(-100000, 100000))
@@ -158,7 +171,9 @@ def mem_value(f):
     if op == 0xdf and reg == 5: return struct.pack('<q', rng.randrange(-2**53, 2**53))
     if op == 0xd9 and reg == 5: return struct.pack('<H', rng.choice(CWS))
     if op == 0xdb and reg == 5:
-        v = rval(); s = 0x8000 if math.copysign(1, v) < 0 else 0
+        v = rval()
+        while not math.isfinite(v): v = rval()
+        s = 0x8000 if math.copysign(1, v) < 0 else 0
         if v == 0: return struct.pack('<QH', 0, s)
         m, e = math.frexp(abs(v)); return struct.pack('<QH', int(math.ldexp(m, 64)), s | (e - 1 + 16383))
     return None
@@ -191,7 +206,7 @@ for k, (ins, code, f) in enumerate(lifted):
         if (op, modrm) in {(0xd9, 0xf0)}: vals[0] = rng.uniform(-1, 1)
         if (op, modrm) in {(0xd9, 0xfa)}: vals[0] = abs(vals[0])
         if (op, modrm) in {(0xd9, 0xfe), (0xd9, 0xff), (0xd9, 0xf2)}: vals[0] = rng.uniform(-10, 10)
-        if (op, modrm) in {(0xd9, 0xf8)}: vals[1] = vals[1] or 3.0
+        if (op, modrm) in {(0xd9, 0xf8), (0xd9, 0xf5)}: vals[1] = vals[1] or 3.0
         if (op, modrm) in {(0xd9, 0xfd)}: vals[1] = float(rng.randrange(-40, 40))
         cw = rng.choice(CWS)
         regs = [rng.getrandbits(32) for _ in range(8)]
@@ -233,6 +248,13 @@ for k, (ins, code, f) in enumerate(lifted):
             continue
         sw = uc.reg_read(UC_X86_REG_FPSW)
         utop = (sw >> 11) & 7
+        fprem_exact = (op, modrm) in ((0xd9, 0xf8), (0xd9, 0xf5)) and math.isfinite(vals[0]) and math.isfinite(vals[1]) and vals[1] != 0
+        # Unicorn's legacy QEMU helpers for these compute via host double and do not follow
+        # the SDM for special inputs (e.g. fyl2x does not pop on invalid): not a reference there.
+        if ((op, modrm) in ((0xd9, 0xf8), (0xd9, 0xf5)) and not fprem_exact) or \
+           ((op, modrm) == (0xd9, 0xf1) and not (math.isfinite(vals[0]) and vals[0] > 0 and math.isfinite(vals[1]))):
+            deviations['special input to fprem/fprem1/fyl2x (Unicorn not exact)'] += 1
+            continue
         msg = None
         if utop != c.top:
             msg = f"TOP ref={utop} ours={c.top}"
@@ -250,7 +272,7 @@ for k, (ins, code, f) in enumerate(lifted):
                 if rv is None and ((op, modrm) in WIDE_SOURCES or (op, reg, kind) == (0xdb, 5, 'm')):
                     deviations[ins.mnemonic] += 1
                     continue
-                if (op, modrm) == (0xd9, 0xf8) and p == c.top:
+                if fprem_exact and p == c.top:
                     continue   # fprem result checked against exact arithmetic below
                 if (op, modrm) == (0xd9, 0xfd) and p == c.top:
                     exact = math.ldexp(vals[0], int(vals[1]))
@@ -261,16 +283,18 @@ for k, (ins, code, f) in enumerate(lifted):
                     continue
                 if rv is None:
                     msg = f"st phys {p}: reference not representable as double ({mant:#x},{exp:#x}) ours={ov!r} cw={cw:#x} in={vals}"; break
-                if math.isnan(rv) and math.isnan(ov): continue
                 if (op, modrm) in TRANSC:
-                    if not (rv == ov or abs(rv - ov) <= 2 * math.ulp(max(abs(rv), abs(ov)))):
+                    if math.isnan(rv) or math.isnan(ov):
+                        if bits(rv) != bits(ov):
+                            msg = f"st phys {p}: NaN ref={bits(rv):#x} ours={bits(ov):#x} cw={cw:#x} in={[hex(bits(v)) if v != v else v for v in vals]}"; break
+                    elif not (rv == ov or abs(rv - ov) <= 2 * math.ulp(max(abs(rv), abs(ov)))):
                         msg = f"st phys {p}: ref={rv!r} ours={ov!r} cw={cw:#x} in={vals}"; break
                 elif bits(rv) != bits(ov):
-                    msg = f"st phys {p}: ref={rv!r} ours={ov!r} cw={cw:#x} in={vals}"; break
+                    msg = f"st phys {p}: ref={rv!r}/{bits(rv):#x} ours={ov!r}/{bits(ov):#x} cw={cw:#x} in={vals}"; break
             ccm = 0x4500 | (0x200 if (op, modrm) == (0xd9, 0xe5) else 0)
-            if (op, modrm) == (0xd9, 0xf8):
+            if fprem_exact:
                 a_, b_ = Fraction(vals[0]), Fraction(vals[1])
-                qx = int(a_ / b_)                       # truncation toward zero
+                qx = int(a_ / b_) if modrm == 0xf8 else round(a_ / b_)   # fprem: trunc, fprem1: nearest-even
                 rx = float(a_ - qx * b_)
                 qb = abs(qx) & 7
                 ccx = (0x200 if qb & 1 else 0) | (0x4000 if qb & 2 else 0) | (0x100 if qb & 4 else 0)
