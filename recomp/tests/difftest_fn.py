@@ -207,6 +207,12 @@ def compare(c):
             return f"memory {a + o:#x} ref={bytes(ra[o:o+8]).hex()} ours={oa[o:o+8].hex()}"
     return None
 
+def put_progress(path, text):
+    """atomic: the supervisor must never read a half-written file"""
+    with open(path + '.tmp', 'w') as f:
+        f.write(text)
+    os.replace(path + '.tmp', path)
+
 def main():
     stats = collections.Counter()
     matched_funcs = set()
@@ -231,9 +237,9 @@ def main():
             stack = bytes(stack)
             scratch = make_buf()
             if os.environ.get("FNTRACE"): print(f"run {entry:#x} t{t} ref", flush=True)
-            if progress: open(progress, 'w').write(f"{fi} {entry:#x} ref {t}")
+            if progress: put_progress(progress, f"{fi} {entry:#x} ref {t}")
             ref, info = run_ref(entry, regs, scratch, stack)
-            if progress: open(progress, 'w').write(f"{fi} {entry:#x} ours {t}")
+            if progress: put_progress(progress, f"{fi} {entry:#x} ours {t}")
             if os.environ.get("FNTRACE"): print(f"   ref={ref} {info} -> ours", flush=True)
             c = setup_ours(regs, scratch, stack)
             r = T.t_call(entry, ctypes.byref(c), 3000)

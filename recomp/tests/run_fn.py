@@ -30,6 +30,9 @@ while True:
         break
     # hung: record and resume after it (partial stats of this chunk are lost but re-counted? no: re-run from the next function)
     last_progress = open(prog).read() if os.path.exists(prog) else last_progress
+    if not last_progress or len(last_progress.split()) != 4:
+        print("test process failed before any progress; its output:\n" + out[-3000:], flush=True)
+        sys.exit(1)
     idx, fn, phase, _ = last_progress.split()
     if killed:
         hung.append(fn)
