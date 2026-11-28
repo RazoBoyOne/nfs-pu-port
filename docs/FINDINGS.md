@@ -188,3 +188,13 @@ RC из CW).
   хвостовых вызовов; дифф-тесты против Unicorn (180 700 + 43 800 прогонов) без расхождений.
 - Если пользователь меняет `nfs5.ini`, патчи `nfs5.dll` могут стать другими: нужно заново извлечь
   патчи и пересобрать.
+
+## Dashboard hands (right hand frozen after the race start)
+- The CRT's CPUID check toggles EFLAGS.ID with pushfd/popfd; our popfd dropped bit 21, so the game
+  believed there was no CPUID, hence no TSC (`[0x5deb24]` = 0). Its rdtsc-timed sequences (gear-shift
+  hand animation set up in 0x438440, started with 1st gear at the race start) then never advanced and
+  the right hand froze. Fix: EFLAGS.ID is kept (cpu.h `eflags_id`). With CPUID the game also measures
+  the CPU at 2000 MHz (`[0x5ce908]`, was 1600).
+- Found with tools/cov (BLOCKS=1 basic-block coverage per frame window: blocks that stop at the race start)
+  and NFS_PEEK.
+- Also fixed on the way: fild/fistp m64 are exact (the CRT memcpy copies 8 bytes through the x87).

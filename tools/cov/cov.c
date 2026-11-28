@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define CAP (1 << 16)
+#define CAP (1 << 20)
 static uint32_t set[CAP];
 static int on = -1;
 static const char *dir;
@@ -13,7 +13,7 @@ static int every = 60;
 void cov_hit(uint32_t a) {
     if (on < 0) { dir = getenv("NFS_COV"); on = dir != NULL; const char *e = getenv("NFS_COV_EVERY"); if (e) every = atoi(e); if (every < 1) every = 60; }
     if (!on) return;
-    uint32_t h = (a * 2654435761u) >> 16;
+    uint32_t h = (a * 2654435761u) >> 12;
     for (;; h = (h + 1) & (CAP - 1)) {
         uint32_t v = __atomic_load_n(&set[h], __ATOMIC_RELAXED);
         if (v == a) return;

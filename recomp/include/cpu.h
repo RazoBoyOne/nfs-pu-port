@@ -131,8 +131,11 @@ static inline void setf_szp(CPU *c, uint32_t sz, uint32_t res, int cf, int of, i
                           ((res & szsign(sz)) ? F_SF : 0) | (!__builtin_parity(res & 0xff) ? F_PF : 0));
 }
 /* eflags image for pushfd: bit 1 always set, IF set */
-static inline uint32_t get_eflags(CPU *c) { return get_flags(c) | 0x202u | (c->df ? F_DF : 0); }
-static inline void set_eflags(CPU *c, uint32_t f) { set_flags_explicit(c, f); c->df = (f & F_DF) != 0; }
+/* EFLAGS.ID (bit 21) is kept: the CRT's "is CPUID available" test toggles it, and without CPUID
+   the game assumes no time stamp counter and its rdtsc-timed animations (gear-shift hand) stall */
+extern _Thread_local uint32_t eflags_id;
+static inline uint32_t get_eflags(CPU *c) { return get_flags(c) | 0x202u | (c->df ? F_DF : 0) | eflags_id; }
+static inline void set_eflags(CPU *c, uint32_t f) { set_flags_explicit(c, f); c->df = (f & F_DF) != 0; eflags_id = f & 0x200000u; }
 
 /* x86 condition codes 0..15 (o no b ae e ne be a s ns p np l ge le g) */
 static inline int cond(CPU *c, int cc) {

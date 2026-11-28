@@ -1,11 +1,11 @@
 #!/bin/sh
-# Coverage build: build/gen_nfs5 with a cov_hit() call at every function entry -> build/nfspu_cov
+# Coverage build: build/gen_nfs5 with cov_hit() at every function entry (BLOCKS=1: every basic block) -> build/nfspu_cov
 set -e
 cd "$(dirname "$0")/../.."
 rm -rf build/gen_cov build/obj_cov; mkdir -p build/gen_cov build/obj_cov
 cp build/gen_nfs5/*.h build/gen_cov/
 for f in build/gen_nfs5/*.c; do
-  sed -E 's/^void f_([0-9a-f]{8})\(CPU \*c\) \{$/void cov_hit(uint32_t); void f_\1(CPU *c) { cov_hit(0x\1u);/' "$f" > build/gen_cov/$(basename $f)
+  python3 tools/cov/instrument.py "$f" build/gen_cov/$(basename $f)
 done
 CFLAGS="-O2 -frounding-math -ffp-contract=off -w"
 n=0

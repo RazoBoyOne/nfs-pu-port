@@ -526,6 +526,15 @@ K(grBufferSwap) {
     gl_setup();
     swap_count++;
     cov_frame(swap_count);
+    {   /* debug: NFS_PEEK=<frame>:<addr>,<addr>... logs guest dwords (hex and float) at that frame */
+        static const char *pk = (const char *)1;
+        if (pk == (const char *)1) pk = getenv("NFS_PEEK");
+        if (pk && atoi(pk) == swap_count)
+            for (const char *q = strchr(pk, ':'); q && *++q; q = strchr(q, ',')) {
+                uint32_t ad = strtoul(q, NULL, 16), v = rd32(ad);
+                LOG("peek %#x = %#x (%d, %g)", ad, v, (int32_t)v, F(v));
+            }
+    }
     glUseProgram(0);
     glDisable(GL_SCISSOR_TEST);
     glide_gl_present();
