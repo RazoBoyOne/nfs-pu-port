@@ -128,7 +128,7 @@ K(GetObjectInfo) {   /* (this, pdidoi, dwObj, dwHow): DIPH_BYOFFSET 1, DIPH_BYID
     }
     return 0x80070002u;   /* DIERR_OBJECTNOTFOUND */
 }
-K(GetProperty) { return 0x80070057u; }
+K(GetProperty) { Dev *d = dev(a[0]); if (d->kind == DEV_JOY) { static int lg; if (lg++ < 40) LOG("joystick GetProperty %u how %u obj %#x", a[1], rd32(a[2] + 12), rd32(a[2] + 8)); } return 0x80070057u; }
 K(SetProperty) {   /* (this, rguidProp, header): DIPROP_BUFFERSIZE = 1, DIPROP_RANGE = 4 */
     Dev *d = dev(a[0]);
     if (d->kind == DEV_JOY) { static int lg; if (lg++ < 40) LOG("joystick SetProperty %u how %u obj %#x data %d %d", a[1], rd32(a[2] + 12), rd32(a[2] + 8), (int32_t)rd32(a[2] + 16), (int32_t)rd32(a[2] + 20)); }

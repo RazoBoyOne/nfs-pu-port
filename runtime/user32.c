@@ -142,13 +142,24 @@ static uint32_t mk_state(void) {
 }
 
 static void vpad_press(int button);
+static void vpad_axis(int axis, int value);
 #define INJ_ID 0xfeed   /* injected mouse events; with NFS_INJECT the real mouse is ignored */
 static bool inj;
 /* debug: NFS_INJECT=1 feeds scripted input after the menu is up (mouse moves, clicks, keys) */
 static void inject(uint64_t ms) {
     static int step;
     static float last_x, last_y;
-    static const struct { uint64_t at; int kind, a, b; } script[] = {
+    typedef struct { uint64_t at; int kind, a, b; } Step;
+    /* NFS_INJECT=2: the options screen (controls), moving the virtual pad's right stick (NFS_VPAD=1) */
+    static const Step script2[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 839, 819}, {22300, 1, 1, 0}, {22500, 1, 0, 0},      /* options... */
+        {24500, 0, 403, 21}, {24800, 1, 1, 0}, {25000, 1, 0, 0},       /* controllers tab */
+        {26500, 0, 458, 608}, {26800, 1, 1, 0}, {27000, 1, 0, 0},      /* "cameras" binding */
+        {28000, 5, SDL_GAMEPAD_AXIS_RIGHTX, 32767}, {29500, 5, SDL_GAMEPAD_AXIS_RIGHTX, 0},   /* right stick right */
+        {40000, 0, 0, 0},
+    };
+    static const Step script[] = {
         {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
         {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
         {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
@@ -182,7 +193,10 @@ static void inject(uint64_t ms) {
         {77000, 4, SDL_SCANCODE_LEFT, 1}, {77600, 4, SDL_SCANCODE_LEFT, 0}, {77700, 4, SDL_SCANCODE_RIGHT, 1}, {78300, 4, SDL_SCANCODE_RIGHT, 0},
         {78500, 4, SDL_SCANCODE_LEFT, 1}, {79100, 4, SDL_SCANCODE_LEFT, 0}, {79200, 4, SDL_SCANCODE_RIGHT, 1}, {79800, 4, SDL_SCANCODE_RIGHT, 0},
     };
-    if (step >= (int)(sizeof script / sizeof *script) || ms < script[step].at) return;
+    static const Step *sc; static int nsc;
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+#define script sc
+    if (step >= nsc || ms < script[step].at) return;
     SDL_Event e = {0};
     SDL_Window *w = nwins ? wins[0].sdl : NULL;
     SDL_WindowID id = w ? SDL_GetWindowID(w) : 0;
@@ -194,10 +208,12 @@ static void inject(uint64_t ms) {
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
     case 3: vpad_press(script[step].a); break;
+    case 5: vpad_axis(script[step].a, script[step].b); break;
     case 4: e.type = script[step].b ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = script[step].b; SDL_PushEvent(&e); break;   /* key down (b=1) / up */
     }
     LOG("inject step %d", step);
     step++;
+#undef script
 }
 
 /* debug: NFS_VPAD=1 attaches a virtual gamepad; NFS_INJECT then also presses its buttons */
@@ -211,6 +227,10 @@ static void vpad_init(void) {
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
     vpad = SDL_OpenJoystick(id);
     LOG("virtual gamepad %s", vpad ? "attached" : SDL_GetError());
+}
+static void vpad_axis(int axis, int value) {
+    if (!vpad) return;
+    SDL_SetJoystickVirtualAxis(vpad, axis, (Sint16)value); SDL_UpdateJoysticks();
 }
 static void vpad_press(int button) {
     if (!vpad) return;
@@ -268,8 +288,29 @@ void host_event_loop(void) {
             case SDL_EVENT_GAMEPAD_ADDED: {
                 int i;
                 for (i = 0; i < MAX_PADS && pads[i]; i++) {}
-                if (i < MAX_PADS && (pads[i] = SDL_OpenGamepad(e.gdevice.which)))
-                    LOG("gamepad %d: %s", i, SDL_GetGamepadName(pads[i]));
+                if (i < MAX_PADS && (pads[i] = SDL_OpenGamepad(e.gdevice.which))) {
+                    SDL_Joystick *j = SDL_GetGamepadJoystick(pads[i]);
+                    char *map = SDL_GetGamepadMapping(pads[i]);
+                    static const char *conn[] = {"unknown", "wired", "wireless"};
+                    int cs = SDL_GetGamepadConnectionState(pads[i]);
+                    LOG("gamepad %d: %s (%s, type %d, %d raw axes, path %s)", i, SDL_GetGamepadName(pads[i]),
+                        cs >= 0 && cs <= 2 ? conn[cs] : "?", SDL_GetGamepadType(pads[i]), j ? SDL_GetNumJoystickAxes(j) : -1,
+                        SDL_GetGamepadPath(pads[i]) ? SDL_GetGamepadPath(pads[i]) : "-");
+                    LOG("gamepad %d mapping: %s", i, map ? map : "-");
+                    SDL_free(map);
+                }
+                break;
+            }
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION: {   /* log: big stick/trigger moves (first 80), to check the layout */
+                static int n; static int last[16];
+                int ax = e.gaxis.axis, v = e.gaxis.value, big = v > 20000 ? 1 : v < -20000 ? -1 : 0;
+                if (ax < 16 && big != last[ax]) { last[ax] = big; if (big && n++ < 80) LOG("gamepad axis %s %s", SDL_GetGamepadStringForAxis(ax), big > 0 ? "+" : "-"); }
+                break;
+            }
+            case SDL_EVENT_JOYSTICK_AXIS_MOTION: {
+                static int n; static int last[16];
+                int ax = e.jaxis.axis, v = e.jaxis.value, big = v > 20000 ? 1 : v < -20000 ? -1 : 0;
+                if (ax < 16 && big != last[ax]) { last[ax] = big; if (big && n++ < 80) LOG("raw joystick axis %d %s", ax, big > 0 ? "+" : "-"); }
                 break;
             }
             case SDL_EVENT_GAMEPAD_REMOVED:
