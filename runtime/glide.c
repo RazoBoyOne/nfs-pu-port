@@ -240,6 +240,7 @@ static void gl_setup(void) {
 
 /* ---------------- render state upload ---------------- */
 static int fbw, fbh;
+static void apply_blend(void);
 static void apply_state(void) {
     int gw, gh;
     glide_gl_target(&fbw, &fbh, &gw, &gh);
