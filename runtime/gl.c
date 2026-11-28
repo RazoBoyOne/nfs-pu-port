@@ -6,6 +6,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <strings.h>
+#include <pthread.h>
 
 #define K(name) static uint32_t name(CPU *c, const uint32_t *a)
 static inline float F(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
@@ -169,8 +170,10 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     glActiveTexture(GL_TEXTURE0);
 }
 static void LOG_FPS(double f) { if (getenv("NFS_FPS")) LOG("fps %.1f", f); }
+static void texstat_dump(void);
 static void present(void) {
     save_frame();
+    texstat_dump();
     int ww, wh;
     SDL_GetWindowSizeInPixels(main_sdl_window(), &ww, &wh);
     GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
@@ -401,8 +404,48 @@ K(xglTexParameteri) {
 G(glTexEnvi, 3, glTexEnvi(a[0], a[1], a[2]))
 G(glTexEnvf, 3, glTexEnvf(a[0], a[1], F(a[2])))
 /* anisotropic filtering (16x) on every texture: sharp textures at grazing angles */
+/* debug: NFS_TEXSTATS=1 logs a histogram of uploads (call, level, size, format) every 10 s (from swaps) */
+static int texstat_on = -1;
+static struct { char what; uint32_t level, w, h, fmt, n; } tst[256];
+static int ntst;
+static pthread_mutex_t tst_lock = PTHREAD_MUTEX_INITIALIZER;
+static void texstat(const char *what, uint32_t level, uint32_t w, uint32_t h, uint32_t fmt) {
+    if (texstat_on < 0) texstat_on = getenv("NFS_TEXSTATS") != NULL;
+    if (!texstat_on) return;
+    pthread_mutex_lock(&tst_lock);
+    int i;
+    for (i = 0; i < ntst; i++) if (tst[i].what == what[0] && tst[i].level == level && tst[i].w == w && tst[i].h == h && tst[i].fmt == fmt) break;
+    if (i == ntst && ntst < 256) { tst[ntst].what = what[0]; tst[ntst].level = level; tst[ntst].w = w; tst[ntst].h = h; tst[ntst].fmt = fmt; tst[ntst].n = 0; ntst++; }
+    if (i < 256) tst[i].n++;
+    pthread_mutex_unlock(&tst_lock);
+}
+static void texstat_dump(void) {
+    static uint64_t last;
+    if (texstat_on != 1) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - last < 10000000000ull) return;
+    last = now;
+    pthread_mutex_lock(&tst_lock);
+    LOG("texture uploads so far:");
+    for (int k = 0; k < ntst; k++) LOG("  %s level %u %ux%u fmt %#x: %u", tst[k].what == 'I' ? "TexImage" : "TexSubImage", tst[k].level, tst[k].w, tst[k].h, tst[k].fmt, tst[k].n);
+    pthread_mutex_unlock(&tst_lock);
+}
+/* debug: NFS_TEXDUMP=<dir> writes every uploaded texture (decoded by GL) as PPM */
+static void texdump(uint32_t w, uint32_t h, uint32_t ifmt, uint32_t fmt, uint32_t type) {
+    static const char *dir; static int n;
+    if (!dir && !(dir = getenv("NFS_TEXDUMP"))) return;
+    if (w < 32 || h < 32 || n > 3000) return;
+    uint8_t *px = malloc((size_t)w * h * 4);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    char path[1200]; snprintf(path, sizeof path, "%s/tex_%04d_%ux%u_if%x_f%x_t%x.ppm", dir, n++, w, h, ifmt, fmt, type);
+    FILE *f = fopen(path, "wb");
+    if (f) { fprintf(f, "P6 %u %u 255\n", w, h); for (size_t i = 0; i < (size_t)w * h; i++) fwrite(px + 4 * i, 1, 3, f); fclose(f); }
+    free(px);
+}
 K(xglTexImage2D) {
+    texstat("I", a[1], a[3], a[4], a[2]);
     glTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8]));
+    if (a[1] == 0 && a[8]) texdump(a[3], a[4], a[2], a[6], a[7]);
     if (a[1] == 0 && filtering_enabled()) {
         static __thread GLfloat maxa = -1;
         if (maxa < 0) { maxa = 1; glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxa); if (maxa > 16) maxa = 16; }
@@ -410,7 +453,18 @@ K(xglTexImage2D) {
     }
     return 0;
 }
-G(glTexSubImage2D, 9, glTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8])))
+K(xglTexSubImage2D) {
+    texstat("S", a[1], a[4], a[5], a[6]);
+    glTexSubImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8]));
+    if (a[1] == 0 && a[2] == 0 && a[3] == 0) {
+        GLint tw = 0, th = 0, ifmt = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &ifmt);
+        if (getenv("NFS_TEXDUMP") && tw == (GLint)a[4] && th == (GLint)a[5]) texdump(a[4], a[5], ifmt, a[6], a[7]);
+    }
+    return 0;
+}
 G(glDepthMask, 1, glDepthMask(a[0] & 255))
 G(glStencilFunc, 3, glStencilFunc(a[0], a[1], a[2]))
 G(glStencilOp, 3, glStencilOp(a[0], a[1], a[2]))
