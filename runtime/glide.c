@@ -8,6 +8,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <math.h>
+#include <time.h>
 #include <strings.h>
 
 /* every entry point runs under one lock with the GL context current on the calling thread */
@@ -637,6 +638,8 @@ K(grTexLodBiasValue) { return 0; }
 /* reads/writes go through a game-resolution RGB565/ARGB buffer in guest memory */
 static uint32_t lfb_mem, lfb_w, lfb_h;
 static int lfb_write_mode;
+static bool lfb_locked_write;
+#define LFB_MARK 0xf81f   /* RGB565 magenta 0xf8,0x00,0xf8: marks untouched pixels of a write lock */
 static uint16_t to565(const uint8_t *p) { return (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3)); }
 static void read_fb_to(uint32_t dst, int stride16, int x, int y, int w, int h) {
     /* read the scaled target and sample down to game pixels */
@@ -657,6 +660,7 @@ static void read_fb_to(uint32_t dst, int stride16, int x, int y, int w, int h) {
     free(px);
 }
 /* draw a game-pixel image (RGBA8) at (x, y) straight into the target, bypassing the combiners */
+static bool blit_rgba_keyed;   /* skip pixels with alpha 0 */
 static void blit_rgba(const uint8_t *img, int x, int y, int w, int h) {
     gl_setup();
     static GLuint t;
@@ -673,6 +677,8 @@ static void blit_rgba(const uint8_t *img, int x, int y, int w, int h) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    if (blit_rgba_keyed) { glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, 0.5f);
+                           glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); }
     glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, win_w, win_h, 0, -1, 1);
     glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
     float y0 = origin_lower ? win_h - y - h : y, y1 = y0 + h;
@@ -683,6 +689,7 @@ static void blit_rgba(const uint8_t *img, int x, int y, int w, int h) {
     glEnd();
     glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
     glDisable(GL_TEXTURE_2D);
+    glDisable(GL_ALPHA_TEST);
     dirty = true;
 }
 static void lfb_pixels_to_rgba(uint8_t *out, uint32_t src, int stride_bytes, int w, int h, int mode) {
@@ -699,6 +706,17 @@ static void lfb_pixels_to_rgba(uint8_t *out, uint32_t src, int stride_bytes, int
             }
         }
 }
+/* writes to the front buffer (movies) are shown at once, at most every 8 ms */
+static void present_front_write(uint32_t buffer) {
+    static uint64_t last;
+    if (buffer != 0) return;   /* GR_BUFFER_FRONTBUFFER */
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - last < 8000000) return;
+    last = now;
+    glUseProgram(0); glDisable(GL_SCISSOR_TEST);
+    glide_gl_present();
+    dirty = true;
+}
 /* GrLfbInfo: size, lfbPtr, strideInBytes, writeMode, origin */
 K(grLfbLock) {   /* (type, buffer, writeMode, origin, pixelPipeline, info*) */
     gl_setup();
@@ -709,7 +727,16 @@ K(grLfbLock) {   /* (type, buffer, writeMode, origin, pixelPipeline, info*) */
     }
     lfb_write_mode = a[2] == 0xff ? 0 : a[2];
     int bpp = lfb_write_mode >= 4 && lfb_write_mode <= 5 ? 4 : 2;
-    if (bpp == 2) read_fb_to(lfb_mem, lfb_w, 0, 0, win_w, win_h);   /* keep what is on screen */
+    lfb_locked_write = (a[0] & 1) != 0;
+    if (!lfb_locked_write) {
+        read_fb_to(lfb_mem, lfb_w, 0, 0, win_w, win_h);   /* read lock: the real frame */
+    } else if (bpp == 2) {
+        /* write lock: pixels the game leaves untouched keep a marker and are skipped at unlock,
+           so the frame does not have to be read back (that was slow at window resolution) */
+        for (uint32_t i = 0; i < lfb_w * lfb_h; i++) wr16(lfb_mem + 2 * i, LFB_MARK);
+    } else {
+        memset(MEM + lfb_mem, 0, lfb_w * lfb_h * 4);
+    }
     uint32_t info = a[5];
     wr32(info + 4, lfb_mem);
     wr32(info + 8, lfb_w * bpp);
@@ -722,8 +749,16 @@ K(grLfbUnlock) {   /* (type, buffer): a write lock puts the buffer on screen */
         int bpp = lfb_write_mode >= 4 && lfb_write_mode <= 5 ? 4 : 2;
         uint8_t *img = malloc((size_t)lfb_w * lfb_h * 4);
         lfb_pixels_to_rgba(img, lfb_mem, lfb_w * bpp, lfb_w, lfb_h, lfb_write_mode);
+        uint32_t marked = 0;
+        if (bpp == 2)
+            for (uint32_t i = 0; i < lfb_w * lfb_h; i++)
+                if (rd16(lfb_mem + 2 * i) == LFB_MARK) { img[4 * i + 3] = 0; marked++; }
+        if (marked == lfb_w * lfb_h) { free(img); return 1; }   /* nothing written */
+        blit_rgba_keyed = marked > 0;   /* a full frame (movie) keeps smooth scaling */
         blit_rgba(img, 0, 0, lfb_w, lfb_h);
+        blit_rgba_keyed = false;
         free(img);
+        present_front_write(a[1]);
     }
     return 1;
 }
@@ -734,6 +769,7 @@ K(grLfbWriteRegion) {   /* (dst_buffer, x, y, src_format, w, h, pixelPipeline, s
     lfb_pixels_to_rgba(img, a[8], a[7], w, h, a[3]);
     blit_rgba(img, a[1], a[2], w, h);
     free(img);
+    present_front_write(a[0]);
     return 1;
 }
 K(grLfbReadRegion) {   /* (src_buffer, x, y, w, h, stride, dst): 565 */
