@@ -30,6 +30,8 @@ int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
 
 #include <SDL3/SDL.h>
+_Thread_local int64_t x87_box[64];      /* exact fild/fistp m64 values (cpu.h) */
+_Thread_local uint32_t x87_box_n;
 void fatal(const char *fmt, ...) {
     char msg[1024];
     va_list ap; va_start(ap, fmt);

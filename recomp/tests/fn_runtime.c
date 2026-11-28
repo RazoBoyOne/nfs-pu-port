@@ -8,6 +8,8 @@
 #include <sys/mman.h>
 #include <sys/time.h>
 #include <unistd.h>
+_Thread_local int64_t x87_box[64];
+_Thread_local uint32_t x87_box_n;
 
 uint8_t *MEM;
 const GuestFunc *GUEST_FUNCS;

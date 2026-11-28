@@ -501,7 +501,7 @@ def lift_x87(ins):
             else: bad()
         elif op == 0xdd:
             if reg == 0: E.append(f"fpush(c, rdf64({A}));")
-            elif reg == 1: E.append(f"wr64({A}, (uint64_t)fistt64(ST(0))); fpop(c);")    # fisttp m64
+            elif reg == 1: E.append(f"wr64({A}, (uint64_t)fistt64x(ST(0))); fpop(c);")    # fisttp m64
             elif reg == 2: E.append(f"wrf64({A}, ST(0));")
             elif reg == 3: E.append(f"wrf64({A}, ST(0)); fpop(c);")
             elif reg == 4: E.append(f"frstor(c, {A});")
@@ -513,8 +513,8 @@ def lift_x87(ins):
             elif reg == 1: E.append(f"wr16({A}, (uint16_t)fistt16(ST(0))); fpop(c);")    # fisttp m16
             elif reg == 2: E.append(f"wr16({A}, (uint16_t)fist16(ST(0)));")
             elif reg == 3: E.append(f"wr16({A}, (uint16_t)fist16(ST(0))); fpop(c);")
-            elif reg == 5: E.append(f"fpush(c, (double)(int64_t)rd64({A}));")
-            elif reg == 7: E.append(f"wr64({A}, (uint64_t)fist64(ST(0))); fpop(c);")
+            elif reg == 5: E.append(f"fpush(c, fild64((int64_t)rd64({A})));")
+            elif reg == 7: E.append(f"wr64({A}, (uint64_t)fist64x(ST(0))); fpop(c);")
             else: bad()
         else:
             bad()

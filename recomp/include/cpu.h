@@ -233,10 +233,28 @@ static inline int64_t fist64(double v) {
     double r = nearbyint(v);
     return (r >= -9223372036854775808.0 && r < 9223372036854775808.0) ? (int64_t)r : INT64_MIN;
 }
+/* fild m64 / fistp m64 must copy 64-bit integers exactly (the CRT's memcpy moves 8 bytes at a
+   time through the x87, whose 64-bit significand holds any int64). A double holds 53 bits, so a
+   value it cannot represent goes into a small per-thread table and the register gets a NaN
+   "box" naming the entry; fistp/fisttp m64 write the exact value back, other stores convert. */
+#define X87_BOX 0x7ffcafe000000000ull
+extern _Thread_local int64_t x87_box[64];
+extern _Thread_local uint32_t x87_box_n;
+static inline int x87_boxed(double v) { return (dbits(v) & ~63ull) == X87_BOX; }
+static inline int64_t x87_unbox(double v) { return x87_box[dbits(v) & 63]; }
+static inline double fild64(int64_t v) {
+    double d = (double)v;
+    if (d < 9223372036854775808.0 && (int64_t)d == v) return d;
+    uint32_t i = x87_box_n++ & 63; x87_box[i] = v;
+    return bitsd(X87_BOX | i);
+}
+static inline double unbox(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? (double)x87_unbox(v) : v; }
+static inline int64_t fist64x(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? x87_unbox(v) : fist64(v); }
+static inline int64_t fistt64x(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? x87_unbox(v) : fistt64(v); }
 static inline double rdf32(uint32_t a) { float f; memcpy(&f, MEM + a, 4); return f; }
 static inline double rdf64(uint32_t a) { double d; memcpy(&d, MEM + a, 8); return d; }
-static inline void wrf32(uint32_t a, double v) { float f = (float)v; memcpy(MEM + a, &f, 4); }
-static inline void wrf64(uint32_t a, double v) { memcpy(MEM + a, &v, 8); }
+static inline void wrf32(uint32_t a, double v) { float f = (float)unbox(v); memcpy(MEM + a, &f, 4); }
+static inline void wrf64(uint32_t a, double v) { v = unbox(v); memcpy(MEM + a, &v, 8); }
 
 /* 80-bit extended <-> double */
 static inline double rdf80(uint32_t a) {
