@@ -113,8 +113,34 @@ static void mouse_pos(float x, float y) {
     mouse_y = (int)(y * wins[0].h / (wh ? wh : 1));
 }
 
+/* debug: NFS_INJECT=1 feeds scripted input after the menu is up (mouse moves, clicks, keys) */
+static void inject(uint64_t ms) {
+    static int step;
+    static const struct { uint64_t at; int kind, a, b; } script[] = {
+        {20000, 0, 400, 300}, {20500, 0, 600, 500}, {21000, 0, 640, 700}, {22000, 1, 0, 0},
+        {24000, 2, SDL_SCANCODE_DOWN, 0}, {25000, 2, SDL_SCANCODE_DOWN, 0}, {26000, 2, SDL_SCANCODE_RETURN, 0},
+    };
+    if (step >= (int)(sizeof script / sizeof *script) || ms < script[step].at) return;
+    SDL_Event e = {0};
+    SDL_Window *w = nwins ? wins[0].sdl : NULL;
+    SDL_WindowID id = w ? SDL_GetWindowID(w) : 0;
+    switch (script[step].kind) {
+    case 0: e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.x = script[step].a; e.motion.y = script[step].b;
+            e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break;
+    case 1: e.type = SDL_EVENT_MOUSE_BUTTON_DOWN; e.button.windowID = id; e.button.button = SDL_BUTTON_LEFT; e.button.down = true;
+            e.button.x = 640; e.button.y = 700; SDL_PushEvent(&e);
+            e.type = SDL_EVENT_MOUSE_BUTTON_UP; e.button.down = false; SDL_PushEvent(&e); break;
+    case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
+            e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
+    }
+    LOG("inject step %d", step);
+    step++;
+}
+
 void host_event_loop(void) {
+    bool inj = getenv("NFS_INJECT") != NULL;
     for (;;) {
+        if (inj) inject(ms_now() - t0);
         SDL_Event e;
         if (!SDL_WaitEventTimeout(&e, 5)) continue;
         do {
@@ -248,7 +274,13 @@ K(AdjustWindowRect) { return 1; }
 K(AdjustWindowRectEx) { return 1; }
 K(GetDesktopWindow) { return HWND_DESKTOP; }
 K(GetForegroundWindow) { return nwins ? wins[0].hwnd : 0; }
-K(SetForegroundWindow) { return 1; }
+/* Windows activates the window here (WM_ACTIVATEAPP/WM_ACTIVATE/WM_SETFOCUS); the game acquires
+   its DirectInput devices in response */
+K(SetForegroundWindow) {
+    Win *w = win_get(a[0]);
+    if (w) { post(w->hwnd, WM_ACTIVATEAPP, 1, 0); post(w->hwnd, WM_ACTIVATE, 1, 0); post(w->hwnd, WM_SETFOCUS, 0, 0); }
+    return 1;
+}
 K(SetActiveWindow) { return nwins ? wins[0].hwnd : 0; }
 K(FindWindowA) { return 0; }
 K(IsIconic) { return 0; }
