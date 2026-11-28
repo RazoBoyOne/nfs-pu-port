@@ -91,7 +91,8 @@ static int vsync_interval(void);
 
 /* ---- performance HUD (default on; NFS_HUD=0 disables, Cmd+J toggles): FPS and a frame-time graph ---- */
 volatile int hud_on = -1;
-volatile int lock60;   /* Cmd+L: present every Nth refresh so frames come at an even 60 Hz */
+volatile int lock60 = -1;   /* even 60 Hz (present every Nth refresh): on by default, Cmd+L toggles,
+                               NFS_LOCK60=0 or NFS_VSYNC=0 start unlocked */
 static float ft_hist[240]; static int ft_pos;
 static const char *GLYPH[128];
 static void glyphs_init(void) {   /* 3x5 bitmaps, rows top to bottom */
@@ -197,6 +198,7 @@ static void present(void) {
     }
     {   /* even pacing: with the 60 Hz lock, wait refresh/60 vblanks per frame (2 on a 120 Hz display) */
         static int applied = -1;
+        if (lock60 < 0) { const char *e = getenv("NFS_LOCK60"); lock60 = !(e && *e == '0') && vsync_interval(); }
         int want = lock60 ? 100 : vsync_interval();
         if (want != applied) {
             int iv = want;
