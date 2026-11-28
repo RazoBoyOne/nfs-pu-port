@@ -303,7 +303,34 @@ G(glFogCoordf, 1, glFogCoordf(F(a[0])))
 G(glDepthFunc, 1, glDepthFunc(a[0]))
 G(glAlphaFunc, 2, glAlphaFunc(a[0], F(a[1])))
 G(glBlendFunc, 2, glBlendFunc(a[0], a[1]))
-G(glTexParameteri, 3, glTexParameteri(a[0], a[1], a[2]))
+/* Texture filtering fix (like the community patch's nfs5.ini Filtering=1): the game asks for
+   GL_NEAREST (point sampling) on many textures; force bilinear. */
+static int force_filter = -1;
+static int filtering_enabled(void) {
+    if (force_filter >= 0) return force_filter;
+    force_filter = 1;
+    char p[2048]; host_path("nfs5.ini", p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) if (!strncasecmp(line, "Filtering=", 10)) force_filter = atoi(line + 10) != 0;
+        fclose(f);
+    }
+    const char *e = getenv("NFS_FILTERING");
+    if (e) force_filter = atoi(e) != 0;
+    LOG("texture filtering fix: %s", force_filter ? "on" : "off");
+    return force_filter;
+}
+K(xglTexParameteri) {
+    uint32_t v = a[2];
+    if (filtering_enabled() && (a[1] == GL_TEXTURE_MAG_FILTER || a[1] == GL_TEXTURE_MIN_FILTER)) {
+        if (v == GL_NEAREST) v = GL_LINEAR;
+        else if (v == GL_NEAREST_MIPMAP_NEAREST) v = GL_LINEAR_MIPMAP_NEAREST;
+        else if (v == GL_NEAREST_MIPMAP_LINEAR) v = GL_LINEAR_MIPMAP_LINEAR;
+    }
+    glTexParameteri(a[0], a[1], v);
+    return 0;
+}
 G(glTexEnvi, 3, glTexEnvi(a[0], a[1], a[2]))
 G(glTexEnvf, 3, glTexEnvf(a[0], a[1], F(a[2])))
 G(glTexImage2D, 9, glTexImage2D(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], P(a[8])))
