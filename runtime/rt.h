@@ -8,8 +8,8 @@
 /* ---- guest address space layout ---- */
 #define IMAGE_BASE   0x00400000u
 #define HEAP_LO      0x20000000u   /* HeapAlloc / malloc arena (DLLs load at 0x10000000) */
-#define HEAP_HI      0x50000000u
-#define VALLOC_LO    0x50000000u   /* VirtualAlloc, thread stacks, file mappings */
+#define HEAP_HI      0x60000000u
+#define VALLOC_LO    0x61000000u   /* VirtualAlloc, thread stacks, file mappings (the Glide driver loads at 0x60000000) */
 #define VALLOC_HI    0x7f000000u
 #define TEB_BASE     0x7ff00000u   /* one 4 KB TEB per thread, growing up */
 #define HOSTDATA     0x7fe00000u   /* strings/structs the runtime hands to the guest */
@@ -115,3 +115,4 @@ static inline bool guid_eq(uint32_t g, uint32_t d1, uint16_t d2, uint16_t d3, ui
 void dinput_init(void);
 void ddraw_init(void);
 void dsound_init(void);
+void glide_init(void);

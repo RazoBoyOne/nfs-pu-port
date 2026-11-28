@@ -41,6 +41,7 @@ SDL_Window *main_sdl_window(void) { return nwins ? wins[0].sdl : NULL; }
 static int disp_w = 640, disp_h = 480;
 /* the game's render size is its display mode (the window may carry frame adjustments) */
 void main_window_size(int *w, int *h) { *w = disp_w; *h = disp_h; }
+void game_set_mode(int w, int h) { disp_w = w; disp_h = h; LOG("display mode %dx%d", w, h); }
 
 typedef struct Cls { char name[64]; uint32_t wndproc; } Cls;
 static Cls classes[32];

@@ -253,6 +253,7 @@ K(TerminateProcess) { LOG("TerminateProcess(%u)", a[1]); exit(a[1]); }
 /* ---------------- TLS, critical sections, interlocked ---------------- */
 static int tls_next;
 K(TlsAlloc) { return tls_next < 64 ? (uint32_t)tls_next++ : INVALID; }
+K(TlsFree) { return 1; }
 K(TlsGetValue) { set_last_error(0); return a[0] < 64 ? rd32(c->fs_base + 0xe10 + 4 * a[0]) : 0; }
 K(TlsSetValue) { if (a[0] >= 64) return 0; wr32(c->fs_base + 0xe10 + 4 * a[0], a[1]); return 1; }
 
@@ -550,8 +551,12 @@ static const char *base_name(const char *p) {
     for (const char *q = p; *q; q++) if (*q == '\\' || *q == '/') b = q + 1;
     return b;
 }
-#define GL_DRIVER_DIR "Drivers\\opengl1_back"
+/* THRASH renderer: the recompiled Glide driver (default, like the Windows setup with nGlide) or the
+   recompiled OpenGL driver (NFS_DRIVER=opengl) */
 #define GL_DRIVER "opengl1z.dll"
+#define GLIDE_DRIVER "voodoo2z.dll"
+static const char *thrash_dll(void) { const char *e = getenv("NFS_DRIVER"); return e && !strcasecmp(e, "opengl") ? GL_DRIVER : GLIDE_DRIVER; }
+static const char *thrash_dir(void) { return !strcmp(thrash_dll(), GL_DRIVER) ? "Drivers\\opengl1_back" : "Drivers\\glide3x"; }
 static uint32_t module_for(CPU *c, const char *path, bool load) {
     if (!path) return IMAGE_BASE;
     char nm[128]; snprintf(nm, sizeof nm, "%s", base_name(path));
@@ -559,22 +564,26 @@ static uint32_t module_for(CPU *c, const char *path, bool load) {
     if (!strchr(nm, '.')) strcat(nm, ".dll");
     size_t l = strlen(nm);
     /* every THRASH driver the game asks for (Drivers/<x>/<y>z.dll) is the recompiled OpenGL driver */
-    if (l > 5 && !strcmp(nm + l - 5, "z.dll")) strcpy(nm, GL_DRIVER);
+    if (l > 5 && !strcmp(nm + l - 5, "z.dll")) strcpy(nm, thrash_dll());
     pthread_mutex_lock(&mod_lock);
     for (int i = 0; i < nmods; i++) if (!strcmp(mods[i].name, nm)) { pthread_mutex_unlock(&mod_lock); return mods[i].base; }
     if (!load) { pthread_mutex_unlock(&mod_lock); return 0; }
     static const char *known[] = {"kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "winmm.dll", "ddraw.dll",
                                   "dsound.dll", "dinput.dll", "wsock32.dll", "version.dll", "shell32.dll", "mrbupd.dll",
-                                  "opengl32.dll", "msvcrt.dll"};
-    bool ok = !strcmp(nm, GL_DRIVER);
+                                  "opengl32.dll", "msvcrt.dll", "glide3x.dll"};
+    bool ok = !strcmp(nm, thrash_dll());
     for (unsigned i = 0; i < sizeof known / sizeof *known; i++) ok |= !strcmp(nm, known[i]);
     if (!ok) { pthread_mutex_unlock(&mod_lock); TRACE("LoadLibrary %s: not available", path); set_last_error(126); return 0; }
     if (nmods == 32) fatal("too many modules");
     Mod *m = &mods[nmods];
     m->name = strdup(nm);
-    if (!strcmp(nm, GL_DRIVER)) {
-        char hp[2048]; host_path(GL_DRIVER_DIR "\\" GL_DRIVER, hp, sizeof hp);
-        m->base = load_pe(hp); m->pe = true; m->guest_path = GUEST_ROOT "\\" GL_DRIVER_DIR "\\" GL_DRIVER;
+    if (!strcmp(nm, thrash_dll())) {
+        char gp[512], hp[2048];
+        snprintf(gp, sizeof gp, "%s\\%s", thrash_dir(), nm);
+        host_path(gp, hp, sizeof hp);
+        m->base = load_pe(hp); m->pe = true;
+        char full[600]; snprintf(full, sizeof full, "%s\\%s", GUEST_ROOT, gp);
+        m->guest_path = strdup(full);
         nmods++;
         pthread_mutex_unlock(&mod_lock);
         pe_attach(c, m->base);
@@ -861,7 +870,7 @@ static const Import T[] = {
     S(OpenSemaphoreA, 3), S(ReleaseSemaphore, 3), S(CreateThread, 6), S(ResumeThread, 1), S(ExitThread, 1),
     S(TerminateThread, 2), S(GetThreadPriority, 1), S(SetThreadPriority, 2), S(GetCurrentThread, 0),
     S(GetCurrentThreadId, 0), S(GetCurrentProcess, 0), S(GetCurrentProcessId, 0), S(DuplicateHandle, 7),
-    S(Sleep, 1), S(SleepEx, 2), S(ExitProcess, 1), S(TerminateProcess, 2), S(TlsAlloc, 0), S(TlsGetValue, 1),
+    S(Sleep, 1), S(SleepEx, 2), S(ExitProcess, 1), S(TerminateProcess, 2), S(TlsAlloc, 0), S(TlsFree, 1), S(TlsGetValue, 1),
     S(TlsSetValue, 2), S(InitializeCriticalSection, 1), S(DeleteCriticalSection, 1), S(EnterCriticalSection, 1),
     S(LeaveCriticalSection, 1), S(InterlockedIncrement, 1), S(InterlockedDecrement, 1), S(HeapCreate, 3),
     S(HeapDestroy, 1), S(HeapAlloc, 3), S(HeapFree, 3), S(HeapReAlloc, 4), S(HeapSize, 3), S(VirtualAlloc, 4),

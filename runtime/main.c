@@ -16,6 +16,8 @@ const GuestFunc *GUEST_FUNCS;
 unsigned GUEST_FUNCS_COUNT;
 extern const GuestFunc GUEST_FUNCS_gl[];
 extern const unsigned GUEST_FUNCS_gl_COUNT;
+extern const GuestFunc GUEST_FUNCS_glide[];
+extern const unsigned GUEST_FUNCS_glide_COUNT;
 int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
 
@@ -494,13 +496,18 @@ int main(int argc, char **argv) {
     if (MEM == MAP_FAILED) fatal("cannot reserve 4 GB guest space");
     peb = host_alloc(0x1000);
 
-    kernel32_init(); user32_init(); misc_init(); registry_init(); dinput_init(); ddraw_init(); dsound_init();
+    kernel32_init(); user32_init(); misc_init(); registry_init(); dinput_init(); ddraw_init(); dsound_init(); glide_init();
     /* all recompiled modules' function tables, merged (each is sorted, address ranges do not overlap) */
     static GuestFunc merged[16384];
-    if (GUEST_FUNCS_main_COUNT + GUEST_FUNCS_gl_COUNT > 16384) fatal("function table too small");
-    memcpy(merged, GUEST_FUNCS_main, GUEST_FUNCS_main_COUNT * sizeof *merged);
-    memcpy(merged + GUEST_FUNCS_main_COUNT, GUEST_FUNCS_gl, GUEST_FUNCS_gl_COUNT * sizeof *merged);
-    GUEST_FUNCS = merged; GUEST_FUNCS_COUNT = GUEST_FUNCS_main_COUNT + GUEST_FUNCS_gl_COUNT;
+    unsigned n = 0;
+    const struct { const GuestFunc *t; unsigned c; } mods[] = {   /* ascending address ranges */
+        {GUEST_FUNCS_main, GUEST_FUNCS_main_COUNT}, {GUEST_FUNCS_gl, GUEST_FUNCS_gl_COUNT}, {GUEST_FUNCS_glide, GUEST_FUNCS_glide_COUNT}};
+    for (unsigned k = 0; k < 3; k++) {
+        if (n + mods[k].c > 16384) fatal("function table too small");
+        memcpy(merged + n, mods[k].t, mods[k].c * sizeof *merged);
+        n += mods[k].c;
+    }
+    GUEST_FUNCS = merged; GUEST_FUNCS_COUNT = n;
     for (unsigned i = 1; i < GUEST_FUNCS_COUNT; i++)
         if (merged[i - 1].addr >= merged[i].addr) fatal("function tables overlap");
 

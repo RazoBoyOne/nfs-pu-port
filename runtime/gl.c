@@ -39,15 +39,15 @@ static SDL_GLContext ctx_get(uint32_t h) { return h >= 0x60000 && h < 0x60000u +
 /* The game renders at its own resolution into an offscreen framebuffer; presenting scales it
    to the (Retina, resizable) window with the aspect ratio kept. */
 void main_window_size(int *w, int *h);
-static __thread GLuint fbo, fbo_color, fbo_depth;
-static __thread int fbo_w, fbo_h;
+static GLuint fbo, fbo_color, fbo_depth;
+static int fbo_w, fbo_h;
 /* Internal resolution: the game believes it renders at its display mode (e.g. 640x480), but the
    target is as large as the window's pixels allow (like nGlide's internal resolution on Windows).
    Viewport, scissor, line width and pixel reads are scaled. NFS_RENDER_SCALE=<k> forces a factor. */
-static __thread int game_w, game_h;
-static __thread uint32_t g_vp[4], g_sc[4];
-static __thread float g_lw = 1;
-static __thread bool have_vp, have_sc;
+static int game_w, game_h;
+static uint32_t g_vp[4], g_sc[4];
+static float g_lw = 1;
+static bool have_vp, have_sc;
 static inline double kx(void) { return game_w ? (double)fbo_w / game_w : 1; }
 static inline double ky(void) { return game_h ? (double)fbo_h / game_h : 1; }
 static void apply_vp(void) {
@@ -497,3 +497,29 @@ static const Import T[] = {
     {"opengl32", "glMultiTexCoord4fARB", xglMultiTexCoord4f, 5},
 };
 void gl_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
+
+/* ---- shared with the Glide layer (glide.c): one GL context on the render thread, same offscreen target ---- */
+/* Glide has no notion of a current context and the driver calls it from several threads:
+   glide.c serializes all calls; here the context follows the calling thread. */
+static SDL_GLContext glide_ctx;
+static pthread_t glide_owner;
+static bool glide_owned;
+void glide_gl_attach(void) {
+    if (!glide_ctx) {
+        CtxReq r = {0};
+        if (!SDL_RunOnMainThread(main_create_ctx, &r, true)) fatal("SDL_RunOnMainThread");
+        glide_ctx = r.ctx;
+        LOG("OpenGL context created (Glide)");
+    }
+    if (!glide_owned || !pthread_equal(glide_owner, pthread_self())) {
+        if (!SDL_GL_MakeCurrent(main_sdl_window(), glide_ctx)) fatal("SDL_GL_MakeCurrent: %s", SDL_GetError());
+        SDL_GL_SetSwapInterval(vsync_interval());
+        glide_owner = pthread_self(); glide_owned = true;
+    }
+    ensure_fbo();
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+}
+void glide_gl_present(void) { present(); }
+void glide_gl_target(int *fw, int *fh, int *gw, int *gh) { ensure_fbo(); *fw = fbo_w; *fh = fbo_h; *gw = game_w; *gh = game_h; }
