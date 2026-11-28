@@ -403,10 +403,27 @@ static float gamma_rgb[3] = {1, 1, 1};
 K(guGammaCorrectionRGB) { gamma_rgb[0] = F(a[0]); gamma_rgb[1] = F(a[1]); gamma_rgb[2] = F(a[2]); return 0; }
 
 /* ---------------- window / buffers ---------------- */
-static const int RES[][2] = {{320, 200}, {320, 240}, {400, 256}, {512, 384}, {640, 200}, {640, 350}, {640, 400}, {640, 480},
+static int RES[][2] = {{320, 200}, {320, 240}, {400, 256}, {512, 384}, {640, 200}, {640, 350}, {640, 400}, {640, 480},
     {800, 600}, {960, 720}, {856, 480}, {512, 256}, {1024, 768}, {1280, 1024}, {1600, 1200}, {400, 300}, {1152, 864},
     {1280, 960}, {1600, 1024}, {1792, 1344}, {1856, 1392}, {1920, 1440}, {2048, 1536}, {2048, 2048}};
 #define NRES (int)(sizeof RES / sizeof *RES)
+/* The Glide driver's only wide mode (856x480, 16:9) is resized to the Mac display's shape at height
+   480: the game lists it in its menu and lays out its HUD for it, so a wide screen gets no black
+   bars and a large HUD (the image itself is rendered at window resolution anyway). */
+void glide_set_wide_mode(uint32_t driver_base) {
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    double aspect = dm && dm->h ? (double)dm->w / dm->h : 16.0 / 10.0;
+    const char *e = getenv("NFS_WIDE_ASPECT"); if (e && atof(e) > 1) aspect = atof(e);
+    int h = 480, w = (int)(h * aspect / 8 + 0.5) * 8;
+    if (w < 640) return;   /* not a wide display */
+    uint32_t rec = driver_base + 0x140e0 + 40 * 10;   /* THRASH mode 11 = Glide resolution 0xa */
+    if (rd32(rec + 16) != 856 || rd32(rec + 20) != 480 || rd32(driver_base + 0x14410 + 4 * 11) != 0xa) {
+        LOG("Glide driver mode table not as expected: wide mode left alone"); return;
+    }
+    wr32(rec + 16, w);
+    RES[0xa][0] = w; RES[0xa][1] = h;
+    LOG("wide mode: %dx%d (display aspect %.3f)", w, h, aspect);
+}
 K(grSstWinOpen) {   /* (hwnd, resolution, refresh, colorFormat, origin, nColBuffers, nAuxBuffers) */
     int r = (int)a[1];
     if (r < 0 || r >= NRES) { LOG("grSstWinOpen: resolution %d", r); r = 7; }

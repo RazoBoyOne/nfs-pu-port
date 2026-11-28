@@ -137,6 +137,9 @@ void dispatch(CPU *c, uint32_t t) {
     if (trace_export && t == trace_export) {
         uint32_t e = c->r[ESP];
         uint32_t a0 = rd32(e + 4), a1 = rd32(e + 8), a2 = rd32(e + 12);
+        /* debug: NFS_ARG0_REWRITE="from=to" changes the first argument before the call */
+        const char *rw = getenv("NFS_ARG0_REWRITE");
+        if (rw && strtoul(rw, NULL, 0) == a0) { a0 = strtoul(strchr(rw, '=') + 1, NULL, 0); wr32(e + 4, a0); }
         f(c);
         /* debug: NFS_RET_OVERRIDE=<arg0>=<value> replaces the result for that first argument */
         for (const char *ov = getenv("NFS_RET_OVERRIDE"); ov && *ov; ov = strchr(ov, ',') ? strchr(ov, ',') + 1 : "") {
