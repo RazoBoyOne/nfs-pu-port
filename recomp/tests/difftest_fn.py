@@ -202,7 +202,11 @@ def compare(c):
     regions = writable + [(SCRATCH, SCRATCH_SZ), (STACK, STACK_SZ), (TEB, 0x1000)]
     regions += [(p << 12, 0x1000) for p in sorted(dirty)]
     for a, sz in regions:
-        ra = uc.mem_read(a, sz); oa = ctypes.string_at(MEMP + a, sz)
+        try:
+            ra = uc.mem_read(a, sz)
+        except UcError:
+            ra = bytes(sz)   # never mapped by the reference: it never touched the page, so zeros
+        oa = ctypes.string_at(MEMP + a, sz)
         if ra != oa:
             o = next(i for i in range(sz) if ra[i] != oa[i])
             return f"memory {a + o:#x} ref={bytes(ra[o:o+8]).hex()} ours={oa[o:o+8].hex()}"
@@ -243,14 +247,16 @@ def main():
             if os.environ.get("FNTRACE"): print(f"run {entry:#x} t{t} ref", flush=True)
             if progress: put_progress(progress, f"{fi} {entry:#x} ref {t}")
             ref, info = run_ref(entry, regs, scratch, stack)
+            if ref in ('fault', 'limit'):
+                # nothing to compare against: do not run ours either (a timeout abort deep in a
+                # long run can leave the host process broken)
+                stats[f'ref {ref} (skipped)'] += 1
+                continue
             if progress: put_progress(progress, f"{fi} {entry:#x} ours {t}")
             if os.environ.get("FNTRACE"): print(f"   ref={ref} {info} -> ours", flush=True)
             c = setup_ours(regs, scratch, stack)
             r = T.t_call(entry, ctypes.byref(c), 3000)
             code = RCODE[r]
-            if ref in ('fault', 'limit'):
-                stats[f'ref {ref} (skipped)'] += 1
-                continue
             if ref == 'returned':
                 if code != 'ok':
                     fails.setdefault(entry, f"ref returned, ours {code}: {T.t_msg().decode()}"); stats['FAIL'] += 1
@@ -280,8 +286,9 @@ def main():
     print("trials:", dict(stats))
     for f, why in sorted(fails.items())[:80]:
         print(f"FAIL {f:#x}: {why}")
-    print("RESULT:", "ALL PASS" if not fails else f"{len(fails)} failing functions")
-    print("SUMMARY " + json.dumps({"stats": stats, "matched": sorted(matched_funcs), "fails": {f"{k:#x}": v for k, v in fails.items()}, "run": len(order) - start}))
+    # summary first: a host fault at teardown must not lose the results
+    print("SUMMARY " + json.dumps({"stats": stats, "matched": sorted(matched_funcs), "fails": {f"{k:#x}": v for k, v in fails.items()}, "run": len(order) - start}), flush=True)
+    print("RESULT:", "ALL PASS" if not fails else f"{len(fails)} failing functions", flush=True)
 
 def worker():
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
