@@ -256,30 +256,48 @@ K(TlsAlloc) { return tls_next < 64 ? (uint32_t)tls_next++ : INVALID; }
 K(TlsGetValue) { set_last_error(0); return a[0] < 64 ? rd32(c->fs_base + 0xe10 + 4 * a[0]) : 0; }
 K(TlsSetValue) { if (a[0] >= 64) return 0; wr32(c->fs_base + 0xe10 + 4 * a[0], a[1]); return 1; }
 
+/* Critical sections: recursive and FIFO-fair (ticket lock). A plain pthread mutex lets a thread that
+   releases and immediately re-enters (the game's menu loop does) starve the others (its sound thread). */
+typedef struct CS { uint32_t addr, owner, rec, next, serving; pthread_mutex_t m; pthread_cond_t cv; } CS;
 #define NCS 4096
-static struct { uint32_t addr; pthread_mutex_t m; } cs[NCS];
+static CS cs[NCS];
 static pthread_mutex_t cs_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t *cs_get(uint32_t addr) {
+static CS *cs_get(uint32_t addr) {
     unsigned i = (addr * 2654435761u) % NCS;
     pthread_mutex_lock(&cs_lock);
     for (unsigned k = 0; k < NCS; k++, i = (i + 1) % NCS) {
         if (cs[i].addr == addr) break;
         if (!cs[i].addr) {
-            pthread_mutexattr_t at; pthread_mutexattr_init(&at);
-            pthread_mutexattr_settype(&at, PTHREAD_MUTEX_RECURSIVE);
-            pthread_mutex_init(&cs[i].m, &at);
+            pthread_mutex_init(&cs[i].m, NULL);
+            pthread_cond_init(&cs[i].cv, NULL);
             cs[i].addr = addr;
             break;
         }
         if (k == NCS - 1) fatal("too many critical sections");
     }
     pthread_mutex_unlock(&cs_lock);
-    return &cs[i].m;
+    return &cs[i];
+}
+static void cs_enter(CS *x, uint32_t tid) {
+    pthread_mutex_lock(&x->m);
+    if (x->owner == tid) { x->rec++; pthread_mutex_unlock(&x->m); return; }
+    uint32_t t = x->next++;
+    while (x->serving != t) pthread_cond_wait(&x->cv, &x->m);
+    x->owner = tid; x->rec = 1;
+    pthread_mutex_unlock(&x->m);
+}
+static void cs_leave(CS *x, uint32_t tid) {
+    pthread_mutex_lock(&x->m);
+    if (x->owner == tid && --x->rec == 0) {
+        x->owner = 0; x->serving++;
+        pthread_cond_broadcast(&x->cv);
+    }
+    pthread_mutex_unlock(&x->m);
 }
 K(InitializeCriticalSection) { memset(MEM + a[0], 0, 24); cs_get(a[0]); return 0; }
 K(DeleteCriticalSection) { return 0; }
-K(EnterCriticalSection) { pthread_mutex_lock(cs_get(a[0])); return 0; }
-K(LeaveCriticalSection) { pthread_mutex_unlock(cs_get(a[0])); return 0; }
+K(EnterCriticalSection) { cs_enter(cs_get(a[0]), cur_tid(c)); return 0; }
+K(LeaveCriticalSection) { cs_leave(cs_get(a[0]), cur_tid(c)); return 0; }
 K(InterlockedIncrement) { return atomic_fetch_add((_Atomic uint32_t *)(MEM + a[0]), 1) + 1; }
 K(InterlockedDecrement) { return atomic_fetch_sub((_Atomic uint32_t *)(MEM + a[0]), 1) - 1; }
 

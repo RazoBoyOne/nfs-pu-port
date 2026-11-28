@@ -27,6 +27,16 @@ static SDL_AudioStream *stream;
 static uint32_t vt_ds, vt_buf;
 static int32_t master_volume;          /* the primary buffer's volume */
 
+/* debug: NFS_ADEBUG=<file> logs cursor/lock/mix events with timestamps (ms) */
+static FILE *adbg;
+static void alog(const char *fmt, uint32_t x, uint32_t y, uint32_t z) {
+    static bool tried;
+    if (!tried) { tried = true; const char *f = getenv("NFS_ADEBUG"); if (f) adbg = fopen(f, "w"); }
+    if (!adbg) return;
+    fprintf(adbg, "%.3f ", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6);
+    fprintf(adbg, fmt, x, y, z);
+    fputc('\n', adbg);
+}
 static float db_gain(int32_t v) { return v <= -10000 ? 0.0f : powf(10.0f, v / 2000.0f); }
 
 static float sample(Buf *b, uint32_t frame, int ch) {
@@ -38,6 +48,7 @@ static float sample(Buf *b, uint32_t frame, int ch) {
 static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total) {
     int frames = additional / (int)(2 * sizeof(float));
     if (frames <= 0) return;
+    alog("mix %u total %u", frames, total, 0);
     float *out = SDL_calloc(frames * 2, sizeof(float));
     pthread_mutex_lock(&mix_lock);
     float master = db_gain(master_volume);
@@ -86,6 +97,10 @@ static bool audio_open(void) {
 }
 
 static Buf *buf(uint32_t this) { return com_host(this); }
+static uint32_t write_lead(Buf *b) {
+    uint32_t l = (b->rate * b->align / 10) & ~(b->align - 1);
+    return l < b->size / 2 ? l : (b->size / 2) & ~(b->align - 1);
+}
 static void set_format(Buf *b, uint32_t wfx) {
     b->channels = rd16(wfx + 2); b->rate = rd32(wfx + 4); b->align = rd16(wfx + 12); b->bits = rd16(wfx + 14);
     if (!b->channels) b->channels = 1;
@@ -170,10 +185,13 @@ K(GetCurrentPosition) {
     Buf *b = buf(a[0]);
     pthread_mutex_lock(&mix_lock);
     uint32_t play = b->primary || !b->size ? 0 : ((uint32_t)b->pos * b->align) % b->size;
-    uint32_t wr = b->size ? (play + (b->rate * b->align / 100)) % b->size : 0;   /* write cursor ~10 ms ahead */
+    /* The game reads only the write cursor, writes a little past it and then sleeps 50 ms:
+       the write cursor must lead the play cursor by more than that (100 ms) or it underruns. */
+    uint32_t wr = b->size ? (play + write_lead(b)) % b->size : 0;
     pthread_mutex_unlock(&mix_lock);
     if (a[1]) wr32(a[1], play);
     if (a[2]) wr32(a[2], wr);
+    if (!b->primary) alog("pos play %u write %u", play, wr, 0);
     return COM_OK;
 }
 K(GetFormat) {
@@ -200,12 +218,13 @@ K(Lock) {   /* (this, offset, bytes, p1, n1, p2, n2, flags) */
     Buf *b = buf(a[0]);
     if (b->primary || !b->size) return DSERR_INVALIDPARAM;
     uint32_t off = a[1], n = a[2];
-    if (a[7] & 1) { uint32_t w; pthread_mutex_lock(&mix_lock); w = ((uint32_t)b->pos * b->align + b->rate * b->align / 100) % b->size; pthread_mutex_unlock(&mix_lock); off = w; }   /* FROMWRITECURSOR */
+    if (a[7] & 1) { uint32_t w; pthread_mutex_lock(&mix_lock); w = ((uint32_t)b->pos * b->align + write_lead(b)) % b->size; pthread_mutex_unlock(&mix_lock); off = w; }   /* FROMWRITECURSOR */
     if (a[7] & 2) n = b->size;   /* ENTIREBUFFER */
     off %= b->size;
     if (n > b->size) n = b->size;
     uint32_t first = n < b->size - off ? n : b->size - off;
     wr32(a[3], b->mem + off); wr32(a[4], first);
+    alog("lock off %u n %u flags %u", off, n, a[7]);
     if (a[5]) wr32(a[5], n > first ? b->mem : 0);
     if (a[6]) wr32(a[6], n - first);
     return COM_OK;

@@ -75,7 +75,7 @@ static void call_thunk(CPU *c, uint32_t target) {
     uint32_t esp = c->r[ESP];
     uint32_t ret = rd32(esp);
     if (!im->fn) fatal("unimplemented import %s!%s (called from %#x)", im->dll, im->name, ret);
-    TRACE("-> %s(%x %x %x %x) from %#x", im->name, rd32(esp + 4), rd32(esp + 8), rd32(esp + 12), rd32(esp + 16), ret);
+    TRACE("[%x] -> %s(%x %x %x %x) from %#x", c->fs_base ? rd32(c->fs_base + 0x24) : 0, im->name, rd32(esp + 4), rd32(esp + 8), rd32(esp + 12), rd32(esp + 16), ret);
     uint32_t v = im->fn(c, (const uint32_t *)(MEM + esp + 4));
     c->r[EAX] = v;
     c->ret_to = ret;

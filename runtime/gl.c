@@ -35,6 +35,73 @@ K(wglCreateContext) {
     return 0x60000 + nctx++;
 }
 static SDL_GLContext ctx_get(uint32_t h) { return h >= 0x60000 && h < 0x60000u + nctx ? ctx_of[h - 0x60000] : NULL; }
+/* The game renders at its own resolution into an offscreen framebuffer; presenting scales it
+   to the (Retina, resizable) window with the aspect ratio kept. */
+void main_window_size(int *w, int *h);
+static __thread GLuint fbo, fbo_color, fbo_depth;
+static __thread int fbo_w, fbo_h;
+static void ensure_fbo(void) {
+    int w, h; main_window_size(&w, &h);
+    if (fbo && w == fbo_w && h == fbo_h) return;
+    if (!fbo) { glGenFramebuffersEXT(1, &fbo); glGenRenderbuffersEXT(1, &fbo_color); glGenRenderbuffersEXT(1, &fbo_depth); }
+    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, fbo_color);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_RGBA8, w, h);
+    glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, fbo_depth);
+    glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT, GL_DEPTH24_STENCIL8_EXT, w, h);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_RENDERBUFFER_EXT, fbo_color);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, fbo_depth);
+    glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT, GL_STENCIL_ATTACHMENT_EXT, GL_RENDERBUFFER_EXT, fbo_depth);
+    GLenum st = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+    if (st != GL_FRAMEBUFFER_COMPLETE_EXT) fatal("framebuffer incomplete: %#x", st);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    fbo_w = w; fbo_h = h;
+    LOG("render target %dx%d", w, h);
+}
+static void save_frame(void);
+static void LOG_FPS(double f) { if (getenv("NFS_FPS")) LOG("fps %.1f", f); }
+static void present(void) {
+    save_frame();
+    int ww, wh;
+    SDL_GetWindowSizeInPixels(main_sdl_window(), &ww, &wh);
+    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
+    GLfloat cc[4]; glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, fbo);
+    glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER_EXT, 0);
+    glDrawBuffer(GL_BACK);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    /* fit, keep aspect */
+    int dw = ww, dh = (int)((long)ww * fbo_h / fbo_w);
+    if (dh > wh) { dh = wh; dw = (int)((long)wh * fbo_w / fbo_h); }
+    int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
+    glBlitFramebufferEXT(0, 0, fbo_w, fbo_h, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    static int checks;
+    if (getenv("NFS_SHOT") && checks++ % 300 == 299) {   /* debug: where on the window did the image land */
+        glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
+        glReadBuffer(GL_BACK);
+        int minx = ww, miny = wh, maxx = -1, maxy = -1;
+        uint8_t px[4];
+        for (int y = 0; y < wh; y += 16) for (int x = 0; x < ww; x += 16) {
+            glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            if (px[0] | px[1] | px[2]) { if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y; }
+        }
+        LOG("window %dx%d px, image drawn at %d..%d x %d..%d", ww, wh, minx, maxx, miny, maxy);
+        glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, fbo);
+    }
+    SDL_GL_SwapWindow(main_sdl_window());
+    static __thread uint64_t t0; static __thread int n;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!t0) t0 = now;
+    if (++n, now - t0 > 5000000000ull) { TRACE("fps %.1f", n * 1e9 / (now - t0)); LOG_FPS(n * 1e9 / (now - t0)); t0 = now; n = 0; }
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    ensure_fbo();
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glClearColor(cc[0], cc[1], cc[2], cc[3]);
+    if (sc) glEnable(GL_SCISSOR_TEST);
+}
 K(wglMakeCurrent) {
     SDL_GLContext x = a[1] ? ctx_get(a[1]) : NULL;
     if (a[1] && !x) return 0;
@@ -42,6 +109,8 @@ K(wglMakeCurrent) {
     if (x) {
         const char *v = (const char *)glGetString(GL_VERSION);
         TRACE("wglMakeCurrent: GL %s on %s", v ? v : "?", (const char *)glGetString(GL_RENDERER));
+        ensure_fbo();
+        SDL_GL_SetSwapInterval(0);
     }
     return 1;
 }
@@ -56,7 +125,7 @@ static void save_frame(void) {
     if (w <= 0 || h <= 0) return;
     uint8_t *px = malloc((size_t)w * h * 3);
     GLint rb; glGetIntegerv(GL_READ_BUFFER, &rb);
-    glReadBuffer(GL_BACK);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
     glReadBuffer(rb);
@@ -69,8 +138,8 @@ static void save_frame(void) {
     }
     free(px);
 }
-K(wglSwapBuffers) { save_frame(); SDL_GL_SwapWindow(main_sdl_window()); return 1; }
-K(wglSwapIntervalEXT) { return SDL_GL_SetSwapInterval((int)a[0]); }
+K(wglSwapBuffers) { present(); return 1; }
+K(wglSwapIntervalEXT) { return SDL_GL_SetSwapInterval(0); }   /* never block: the game paces itself */
 static uint32_t ext_str;
 K(wglGetExtensionsStringEXT) { if (!ext_str) ext_str = host_strdup("WGL_EXT_swap_control"); return ext_str; }
 K(wglGetExtensionsStringARB) { if (!ext_str) ext_str = host_strdup("WGL_EXT_swap_control"); return ext_str; }
@@ -115,11 +184,19 @@ G(glClear, 1, glClear(a[0]))
 static __thread bool front_mode;
 K(xglDrawBuffer) {
     front_mode = a[0] == GL_FRONT || a[0] == GL_FRONT_AND_BACK;
-    glDrawBuffer(front_mode ? GL_BACK : a[0]);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);   /* front/back both mean the offscreen target */
     return 0;
 }
-K(xglReadBuffer) { glReadBuffer(a[0] == GL_FRONT ? GL_BACK : a[0]); return 0; }
-static void present_front(void) { if (front_mode) { save_frame(); SDL_GL_SwapWindow(main_sdl_window()); } }
+K(xglReadBuffer) { glReadBuffer(GL_COLOR_ATTACHMENT0_EXT); return 0; }
+/* front-buffer drawing: show it at most once per 8 ms (flushes come many times per frame) */
+static void present_front(void) {
+    static __thread uint64_t last;
+    if (!front_mode) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now - last < 8000000) return;
+    last = now;
+    present();
+}
 K(xglFlush) { glFlush(); present_front(); return 0; }
 K(xglFinish) { glFinish(); present_front(); return 0; }
 G(glReadPixels, 7, glReadPixels(a[0], a[1], a[2], a[3], a[4], a[5], P(a[6])))
