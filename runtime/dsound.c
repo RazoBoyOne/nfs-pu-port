@@ -9,7 +9,7 @@
 #define K(name) static uint32_t name(CPU *c, const uint32_t *a)
 #define DSERR_INVALIDPARAM 0x80070057u
 #define DSERR_BUFFERLOST 0x88780096u
-#define OUT_RATE 44100
+static int out_rate = 48000;   /* the output device's own rate (no second resampling by the system) */
 
 typedef struct Buf {
     bool primary, playing, looping;
@@ -46,6 +46,10 @@ static float sample(Buf *b, uint32_t frame, int ch) {
     return ((int)MEM[b->mem + off] - 128) / 128.0f;
 }
 
+static inline float cubic(float y0, float y1, float y2, float y3, float t) {
+    float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + y1;
+}
 static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total) {
     int frames = additional / (int)(2 * sizeof(float));
     if (frames <= 0) return;
@@ -57,7 +61,7 @@ static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total)
         Buf *b = bufs[i];
         if (!b || b->primary || !b->playing || !b->size || !b->align) continue;
         uint32_t nframes = b->size / b->align;
-        double step = (double)b->rate / OUT_RATE;
+        double step = (double)b->rate / out_rate;
         float g = db_gain(b->volume) * master;
         float gl = g * (b->pan > 0 ? db_gain(-b->pan) : 1.0f), gr = g * (b->pan < 0 ? db_gain(b->pan) : 1.0f);
         for (int f = 0; f < frames; f++) {
@@ -66,12 +70,13 @@ static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total)
                 if (b->looping) { b->pos -= nframes; fi = (uint32_t)b->pos; if (fi >= nframes) fi = 0, b->pos = 0; }
                 else { b->playing = false; b->pos = 0; break; }
             }
-            /* linear interpolation between this frame and the next (wrapping for looping buffers) */
+            /* 4-point cubic (Catmull-Rom/Hermite) interpolation; neighbours wrap for looping buffers */
+            uint32_t fp = fi > 0 ? fi - 1 : (b->looping ? nframes - 1 : 0);
             uint32_t fn = fi + 1 < nframes ? fi + 1 : (b->looping ? 0 : fi);
+            uint32_t fn2 = fn + 1 < nframes ? fn + 1 : (b->looping ? (fn + 1) % nframes : fn);
             float t = (float)(b->pos - fi);
-            float l0 = sample(b, fi, 0), l1 = sample(b, fn, 0);
-            float l = l0 + (l1 - l0) * t, r = l;
-            if (b->channels > 1) { float r0 = sample(b, fi, 1), r1 = sample(b, fn, 1); r = r0 + (r1 - r0) * t; }
+            float l = cubic(sample(b, fp, 0), sample(b, fi, 0), sample(b, fn, 0), sample(b, fn2, 0), t), r = l;
+            if (b->channels > 1) r = cubic(sample(b, fp, 1), sample(b, fi, 1), sample(b, fn, 1), sample(b, fn2, 1), t);
             out[2 * f] += l * gl; out[2 * f + 1] += r * gr;
             b->pos += step;
         }
@@ -79,7 +84,7 @@ static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total)
     pthread_mutex_unlock(&mix_lock);
     for (int f = 0; f < frames * 2; f++) out[f] = out[f] > 1.0f ? 1.0f : out[f] < -1.0f ? -1.0f : out[f];
     SDL_PutAudioStreamData(s, out, frames * 2 * sizeof(float));
-    /* debug: NFS_WAV=<file> records the mixed output (raw float stereo 44.1 kHz) */
+    /* debug: NFS_WAV=<file> records the mixed output (raw float stereo at out_rate) */
     static FILE *wav; static bool wav_tried;
     if (!wav_tried) { wav_tried = true; const char *w = getenv("NFS_WAV"); if (w) wav = fopen(w, "wb"); }
     if (wav) fwrite(out, sizeof(float), frames * 2, wav);
@@ -88,7 +93,10 @@ static void SDLCALL mix(void *ud, SDL_AudioStream *s, int additional, int total)
 
 static bool audio_open(void) {
     if (stream) return true;
-    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, OUT_RATE};
+    SDL_AudioSpec dev;
+    if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &dev, NULL) && dev.freq >= 22050 && dev.freq <= 192000) out_rate = dev.freq;
+    LOG("audio: mixing at %d Hz", out_rate);
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, out_rate};
     /* small device buffer: the game streams into a ring and paces itself by the play cursor */
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
     stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, mix, NULL);
@@ -144,6 +152,11 @@ K(CreateSoundBuffer) {   /* (this, desc, ppbuf, outer) */
     bufs[i] = b;
     pthread_mutex_unlock(&mix_lock);
     TRACE("CreateSoundBuffer flags=%#x %u bytes %uHz %uch %ubit", flags, b->size, b->rate, b->channels, b->bits);
+    {   /* each buffer kind once in the log */
+        static uint32_t seen[64]; static int ns; uint32_t key = (flags & 0xffff) ^ (b->rate << 8) ^ (b->channels << 28) ^ (b->bits << 24);
+        int k; for (k = 0; k < ns && seen[k] != key; k++) {}
+        if (k == ns && ns < 64) { seen[ns++] = key; LOG("sound buffer kind: flags=%#x %uHz %uch %ubit (called from %#x)", flags, b->rate, b->channels, b->bits, rd32(c->r[ESP])); }
+    }
     wr32(a[2], com_new(vt_buf, b));
     return COM_OK;
 }
