@@ -118,10 +118,23 @@ void *com_host(uint32_t obj) {
 }
 
 /* ---------------- guest calls ---------------- */
+/* debug: NFS_TRACE_EXPORT=<addr> logs calls (args, result) of one guest function reached indirectly */
+static uint32_t trace_export;
 void dispatch(CPU *c, uint32_t t) {
     if (t >= THUNK_BASE && t < THUNK_BASE + 16 * THUNK_MAX) { call_thunk(c, t); return; }
     void (*f)(CPU *) = guest_func_lookup(t);
     if (!f) fatal("call/jump to unknown guest address %#x (return address %#x)", t, rd32(c->r[ESP]));
+    if (trace_export && t == trace_export) {
+        uint32_t e = c->r[ESP];
+        uint32_t a0 = rd32(e + 4), a1 = rd32(e + 8), a2 = rd32(e + 12);
+        f(c);
+        /* debug: NFS_RET_OVERRIDE=<arg0>=<value> replaces the result for that first argument */
+        for (const char *ov = getenv("NFS_RET_OVERRIDE"); ov && *ov; ov = strchr(ov, ',') ? strchr(ov, ',') + 1 : "") {
+            if (strtoul(ov, NULL, 0) == a0) c->r[EAX] = strtoul(strchr(ov, '=') + 1, NULL, 0);
+        }
+        LOG("call %#x(%#x, %#x, %#x) -> %#x", t, a0, a1, a2, c->r[EAX]);
+        return;
+    }
     f(c);
 }
 
@@ -443,6 +456,7 @@ void pe_attach(CPU *c, uint32_t base) {
 int main(int argc, char **argv) {
     rt_trace = getenv("NFS_TRACE") != NULL;
     install_crash_handler();
+    if (getenv("NFS_TRACE_EXPORT")) trace_export = strtoul(getenv("NFS_TRACE_EXPORT"), NULL, 16);
     /* everything the runtime and game print also goes to ~/Library/Logs/nfspu.log */
     if (!isatty(2) || getenv("NFS_LOGFILE")) {   /* appended; each run starts with a header */
         char lp[1024]; snprintf(lp, sizeof lp, "%s/Library/Logs/nfspu.log", getenv("HOME") ?: ".");
