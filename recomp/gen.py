@@ -25,8 +25,14 @@ img = pe.get_memory_mapped_image()
 disc = json.load(open(disc_path))
 primary = set(disc['primary'])
 entries = sorted(set(disc['primary']) | set(disc['secondary']))
-code_ranges = [(BASE + s.VirtualAddress, BASE + s.VirtualAddress + s.Misc_VirtualSize)
-               for s in pe.sections if s.Characteristics & 0x20000000]
+def code_end(s):
+    """end of a code section: VirtualSize, extended over non-zero bytes a patch appended in the raw slack"""
+    end = s.VirtualAddress + s.Misc_VirtualSize
+    raw = s.get_data()
+    last = len(raw.rstrip(b'\0'))
+    return max(end, s.VirtualAddress + last)
+code_ranges = [(BASE + s.VirtualAddress, BASE + code_end(s))
+               for s in pe.sections if s.Characteristics & 0x20000000]   # patches may add code past VirtualSize
 jump_tables = {int(k, 16): {int(i): t for i, t in v.items()} for k, v in disc['jump_tables'].items()}
 
 md = Cs(CS_ARCH_X86, CS_MODE_32)

@@ -22,8 +22,14 @@ BLACKLIST = {int(x, 16) for x in sys.argv[4].split(',')} if len(sys.argv) > 4 an
 pe = pefile.PE(exe)
 BASE = pe.OPTIONAL_HEADER.ImageBase
 img = pe.get_memory_mapped_image()
-CODE = [(BASE + s.VirtualAddress, BASE + s.VirtualAddress + s.Misc_VirtualSize)
-        for s in pe.sections if s.Characteristics & 0x20000000]
+def code_end(s):
+    """end of a code section: VirtualSize, extended over non-zero bytes a patch appended in the raw slack"""
+    end = s.VirtualAddress + s.Misc_VirtualSize
+    raw = s.get_data()
+    last = len(raw.rstrip(b'\0'))
+    return max(end, s.VirtualAddress + last)
+CODE = [(BASE + s.VirtualAddress, BASE + code_end(s))
+        for s in pe.sections if s.Characteristics & 0x20000000]   # patches may add code past VirtualSize
 
 def is_code(va):
     return any(lo <= va < hi for lo, hi in CODE)
@@ -37,6 +43,12 @@ for blk in pe.DIRECTORY_ENTRY_BASERELOC:
     for e in blk.entries:
         if e.type == 3:  # IMAGE_REL_BASED_HIGHLOW
             reloc_slots.add(BASE + e.rva)
+# A slot loaded at the preferred base holds an address inside the image. Slots that do not are
+# stale: a binary patch overwrote the instruction there (seen in the patched Glide THRASH driver).
+_size = pe.OPTIONAL_HEADER.SizeOfImage
+stale_relocs = sorted(a for a in reloc_slots if not (BASE <= dword(a) < BASE + _size))
+reloc_slots -= set(stale_relocs)
+print(f"stale relocations (slot not holding an image address, patched over): {len(stale_relocs)} {[hex(a) for a in stale_relocs[:10]]}")
 
 import_thunks = {}
 for d in pe.DIRECTORY_ENTRY_IMPORT:
