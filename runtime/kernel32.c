@@ -639,8 +639,8 @@ K(CreateFileA) {
     const char *g = gstr(a[0]);
     if (!strncasecmp(g, "\\\\.\\", 4) || !strncasecmp(g, "COM", 3)) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     char p[2048]; host_path(g, p, sizeof p);
-    /* NFS_SKIP_MOVIES=1: movies are "missing", the game skips them (faster test runs) */
-    if (getenv("NFS_SKIP_MOVIES") && strcasestr(p, "/movies/")) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
+    /* NFS_SKIP_MOVIES=1: the intro movies are "missing", the game skips them (faster test runs) */
+    if (getenv("NFS_SKIP_MOVIES") && (strcasestr(p, "/movies/EArts-av") || strcasestr(p, "/movies/inPC-av"))) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     /* debug: NFS_HIDE_SAVES=1 makes existing saves invisible (nothing is deleted; writes are refused) */
     if (getenv("NFS_HIDE_SAVES") && strcasestr(p, "/SaveData/")) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     int fl = (a[1] & 0x40000000) ? ((a[1] & 0x80000000) ? O_RDWR : O_WRONLY) : O_RDONLY;

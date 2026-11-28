@@ -19,11 +19,18 @@ extern const unsigned GUEST_FUNCS_gl_COUNT;
 int rt_trace;
 char GAME_DIR[1024], SAVE_DIR[1024];
 
+#include <SDL3/SDL.h>
 void fatal(const char *fmt, ...) {
+    char msg[1024];
     va_list ap; va_start(ap, fmt);
-    fprintf(stderr, "FATAL: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    fprintf(stderr, "FATAL: %s\n", msg);
     fflush(stderr);
+    /* visible to the player too, with where the log is */
+    char box[1400];
+    snprintf(box, sizeof box, "%s\n\nLog: ~/Library/Logs/nfspu.log", msg);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed: Porsche (native) stopped", box, NULL);
     _exit(1);
 }
 
@@ -411,6 +418,12 @@ void pe_attach(CPU *c, uint32_t base) {
 
 int main(int argc, char **argv) {
     rt_trace = getenv("NFS_TRACE") != NULL;
+    /* everything the runtime and game print also goes to ~/Library/Logs/nfspu.log */
+    if (!isatty(2) || getenv("NFS_LOGFILE")) {
+        char lp[1024]; snprintf(lp, sizeof lp, "%s/Library/Logs/nfspu.log", getenv("HOME") ?: ".");
+        FILE *lf = fopen(lp, "w");
+        if (lf) { dup2(fileno(lf), 2); dup2(fileno(lf), 1); setvbuf(stderr, NULL, _IONBF, 0); }
+    }
     /* game directory: argument, $NFSPU_DIR, or ../Resources/game next to the binary */
     const char *dir = argc > 1 ? argv[1] : getenv("NFSPU_DIR");
     char exe[1024]; uint32_t sz = sizeof exe;
