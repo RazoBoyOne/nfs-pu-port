@@ -290,6 +290,7 @@ static void apply_state(void) {
     else glDisable(GL_DEPTH_TEST);
     glDepthMask(depth_mode && depth_mask);
     glColorMask(color_mask_rgb, color_mask_rgb, color_mask_rgb, color_mask_a);
+    apply_blend();
 }
 
 /* ---------------- vertices ---------------- */
@@ -355,10 +356,15 @@ static GLenum blend(uint32_t f, bool src) {
     case 0xf: return GL_SRC_ALPHA_SATURATE; default: return GL_ONE;
     }
 }
-K(grAlphaBlendFunction) {   /* (rgb_sf, rgb_df, alpha_sf, alpha_df) */
-    gl_setup();
-    if (a[0] == 4 && a[1] == 0 && a[2] == 4 && a[3] == 0) glDisable(GL_BLEND);
-    else { glEnable(GL_BLEND); glBlendFuncSeparate(blend(a[0], true), blend(a[1], false), blend(a[2], true), blend(a[3], false)); }
+static uint32_t blend_state[4] = {4, 0, 4, 0};
+static void apply_blend(void) {
+    const uint32_t *b = blend_state;
+    if (b[0] == 4 && b[1] == 0 && b[2] == 4 && b[3] == 0) glDisable(GL_BLEND);
+    else { glEnable(GL_BLEND); glBlendFuncSeparate(blend(b[0], true), blend(b[1], false), blend(b[2], true), blend(b[3], false)); }
+}
+K(grAlphaBlendFunction) {   /* (rgb_sf, rgb_df, alpha_sf, alpha_df): kept, applied with the rest of the state */
+    memcpy(blend_state, a, sizeof blend_state);
+    dirty = true;
     return 0;
 }
 K(grAlphaTestFunction) { SET(alpha_test_func, a[0] & 7); return 0; }
