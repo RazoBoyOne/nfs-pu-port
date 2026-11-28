@@ -91,6 +91,7 @@ static int vsync_interval(void);
 
 /* ---- performance HUD (default on; NFS_HUD=0 disables, Cmd+J toggles): FPS and a frame-time graph ---- */
 volatile int hud_on = -1;
+static bool glide_drv_active;   /* the Glide renderer runs (its race detection gates the 60 FPS lock) */
 volatile int lock60 = -1;   /* even 60 Hz (present every Nth refresh): on by default, Cmd+L toggles,
                                NFS_LOCK60=0 or NFS_VSYNC=0 start unlocked */
 static float ft_hist[240]; static int ft_pos;
@@ -199,7 +200,8 @@ static void present(void) {
     {   /* even pacing: with the 60 Hz lock, wait refresh/60 vblanks per frame (2 on a 120 Hz display) */
         static int applied = -1;
         if (lock60 < 0) { const char *e = getenv("NFS_LOCK60"); lock60 = !(e && *e == '0') && vsync_interval(); }
-        int want = lock60 ? 100 : vsync_interval();
+        bool glide_in_race(void);
+        int want = lock60 && (!glide_drv_active || glide_in_race()) ? 100 : vsync_interval();
         if (want != applied) {
             int iv = want;
             if (want == 100) {
@@ -518,6 +520,7 @@ static bool attach_valid;
 void glide_gl_invalidate(void) { attach_valid = false; }
 void glide_gl_attach(void) {
     if (attach_valid && glide_owned && pthread_equal(glide_owner, pthread_self())) return;
+    glide_drv_active = true;
     if (!glide_ctx) {
         CtxReq r = {0};
         if (!SDL_RunOnMainThread(main_create_ctx, &r, true)) fatal("SDL_RunOnMainThread");

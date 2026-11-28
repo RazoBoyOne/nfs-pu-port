@@ -52,6 +52,7 @@ static int chroma_on; static uint32_t chroma_value;
 static int color_mask_rgb = 1, color_mask_a = 1;
 static int clip[4] = {0, 0, 640, 480};
 static int render_front;
+static bool frame_fog;   /* fog used in this frame (race detection, see glide_in_race) */
 
 /* combine units: [0] color, [1] alpha */
 typedef struct Comb { int func, factor, local, other, invert; } Comb;
@@ -283,6 +284,7 @@ static void apply_state(void) {
     k[22] = use[0]; k[23] = use[1]; k[24] = off_q_tmu[0] >= 0; k[25] = fog_mode & 0xff;
     k[26] = alpha_test_func; k[27] = chroma_on != 0; k[28] = depth_mode;
     Variant *var = variant_for(k);
+    if (fog_mode & 0xff) frame_fog = true;
     glUseProgram(var->prog);
     glUniform2f(var->res, win_w, win_h);
     /* clip window in game pixels (origin as set at window open) -> scaled scissor */
@@ -570,11 +572,17 @@ K(grBufferClear) { flush_batch();   /* (color ARGB, alpha, depth) */
     glClear(GL_COLOR_BUFFER_BIT | (depth_mode ? GL_DEPTH_BUFFER_BIT : 0));
     return 0;
 }
+/* "in a race" = fogged 3D was drawn within the last second (menus and the garage draw no fog):
+   gl.c applies the 60 FPS lock only then */
+static int fogless_frames = 1000;
+bool glide_in_race(void) { return fogless_frames < 60; }
 __attribute__((weak)) void cov_frame(int n) { (void)n; }   /* tools/cov: coverage build overrides it */
 K(grBufferSwap) { flush_batch();
     gl_setup();
     swap_count++;
     cov_frame(swap_count);
+    { bool was = glide_in_race(); fogless_frames = frame_fog ? 0 : fogless_frames + 1; frame_fog = false;
+      if (was != glide_in_race()) LOG("race view %s (frame %d)", glide_in_race() ? "on" : "off", swap_count); }
     {   /* debug: NFS_PEEK=<frame>:<addr>,<addr>... logs guest dwords (hex and float) at that frame */
         static const char *pk = (const char *)1;
         if (pk == (const char *)1) pk = getenv("NFS_PEEK");
