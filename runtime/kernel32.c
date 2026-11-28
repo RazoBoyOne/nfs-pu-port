@@ -593,7 +593,9 @@ static uint32_t module_for(CPU *c, const char *path, bool load) {
         snprintf(gp, sizeof gp, "%s\\%s", thrash_dir(), nm);
         host_path(gp, hp, sizeof hp);
         m->base = load_pe(hp); m->pe = true;
-        if (!strcmp(nm, GLIDE_DRIVER)) { void glide_set_wide_mode(uint32_t); glide_set_wide_mode(m->base); }
+        /* the display-shaped wide mode (glide_set_wide_mode) is off: the game kept 856x480 geometry and
+           only a quarter of the image was visible; NFS_WIDE_EXPERIMENT=1 enables it for investigation */
+        if (!strcmp(nm, GLIDE_DRIVER) && getenv("NFS_WIDE_EXPERIMENT")) { void glide_set_wide_mode(uint32_t); glide_set_wide_mode(m->base); }
         char full[600]; snprintf(full, sizeof full, "%s\\%s", GUEST_ROOT, gp);
         m->guest_path = strdup(full);
         nmods++;
