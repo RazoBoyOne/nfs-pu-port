@@ -6,12 +6,14 @@
 #include <strings.h>
 #include <ctype.h>
 #include <time.h>
+#include <math.h>
 
 #define K(name) static uint32_t name(CPU *c, const uint32_t *a)
 
 volatile uint8_t vk_down[256], dik_down[256];
 volatile int mouse_x, mouse_y, mouse_dx, mouse_dy, mouse_dz;
 volatile uint8_t mouse_btn[3];
+SDL_Gamepad *volatile pads[MAX_PADS];
 KeyEv keyev[KEYEV_N];
 volatile uint32_t keyev_count;
 void keyev_push(uint8_t dik, bool down) {
@@ -36,7 +38,9 @@ static Win *win_get(uint32_t h) {
     return NULL;
 }
 SDL_Window *main_sdl_window(void) { return nwins ? wins[0].sdl : NULL; }
-void main_window_size(int *w, int *h) { *w = nwins ? wins[0].w : 640; *h = nwins ? wins[0].h : 480; }
+static int disp_w = 640, disp_h = 480;
+/* the game's render size is its display mode (the window may carry frame adjustments) */
+void main_window_size(int *w, int *h) { *w = disp_w; *h = disp_h; }
 
 typedef struct Cls { char name[64]; uint32_t wndproc; } Cls;
 static Cls classes[32];
@@ -108,17 +112,27 @@ static void key_event(SDL_KeyboardEvent *e, bool down) {
 }
 static void mouse_pos(float x, float y) {
     if (!nwins || !wins[0].sdl) return;
+    /* the image is letterboxed into the window (see gl.c present): map through the same rectangle */
     int ww, wh; SDL_GetWindowSize(wins[0].sdl, &ww, &wh);
-    mouse_x = (int)(x * wins[0].w / (ww ? ww : 1));
-    mouse_y = (int)(y * wins[0].h / (wh ? wh : 1));
+    double sc = fmin((double)ww / disp_w, (double)wh / disp_h);
+    double ox = (ww - disp_w * sc) / 2, oy = (wh - disp_h * sc) / 2;
+    int mx = (int)((x - ox) / sc), my = (int)((y - oy) / sc);
+    mouse_x = mx < 0 ? 0 : mx >= disp_w ? disp_w - 1 : mx;
+    mouse_y = my < 0 ? 0 : my >= disp_h ? disp_h - 1 : my;
+}
+/* wParam of mouse messages: MK_LBUTTON 1, MK_RBUTTON 2, MK_SHIFT 4, MK_CONTROL 8, MK_MBUTTON 0x10 */
+static uint32_t mk_state(void) {
+    return (mouse_btn[0] ? 1 : 0) | (mouse_btn[1] ? 2 : 0) | (vk_down[0x10] ? 4 : 0) | (vk_down[0x11] ? 8 : 0) | (mouse_btn[2] ? 0x10 : 0);
 }
 
+static void vpad_press(int button);
 /* debug: NFS_INJECT=1 feeds scripted input after the menu is up (mouse moves, clicks, keys) */
 static void inject(uint64_t ms) {
     static int step;
     static const struct { uint64_t at; int kind, a, b; } script[] = {
-        {20000, 0, 400, 300}, {20500, 0, 600, 500}, {21000, 0, 640, 700}, {22000, 1, 0, 0},
+        {20000, 0, 400, 300}, {20500, 0, 600, 500}, {21000, 0, 640, 700}, {22000, 1, 1, 0}, {22200, 1, 0, 0},
         {24000, 2, SDL_SCANCODE_DOWN, 0}, {25000, 2, SDL_SCANCODE_DOWN, 0}, {26000, 2, SDL_SCANCODE_RETURN, 0},
+        {28000, 3, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0}, {29000, 3, SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0}, {30000, 3, SDL_GAMEPAD_BUTTON_SOUTH, 0},
     };
     if (step >= (int)(sizeof script / sizeof *script) || ms < script[step].at) return;
     SDL_Event e = {0};
@@ -127,18 +141,38 @@ static void inject(uint64_t ms) {
     switch (script[step].kind) {
     case 0: e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.x = script[step].a; e.motion.y = script[step].b;
             e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break;
-    case 1: e.type = SDL_EVENT_MOUSE_BUTTON_DOWN; e.button.windowID = id; e.button.button = SDL_BUTTON_LEFT; e.button.down = true;
-            e.button.x = 640; e.button.y = 700; SDL_PushEvent(&e);
-            e.type = SDL_EVENT_MOUSE_BUTTON_UP; e.button.down = false; SDL_PushEvent(&e); break;
+    case 1: e.type = script[step].a ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP; e.button.windowID = id;
+            e.button.button = SDL_BUTTON_LEFT; e.button.down = script[step].a; e.button.x = 640; e.button.y = 700; SDL_PushEvent(&e); break;
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
+    case 3: vpad_press(script[step].a); break;
     }
     LOG("inject step %d", step);
     step++;
 }
 
+/* debug: NFS_VPAD=1 attaches a virtual gamepad; NFS_INJECT then also presses its buttons */
+static SDL_Joystick *vpad;
+static void vpad_init(void) {
+    if (!getenv("NFS_VPAD")) return;
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.name = "Virtual Test Pad";
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    vpad = SDL_OpenJoystick(id);
+    LOG("virtual gamepad %s", vpad ? "attached" : SDL_GetError());
+}
+static void vpad_press(int button) {
+    if (!vpad) return;
+    SDL_SetJoystickVirtualButton(vpad, button, true); SDL_UpdateJoysticks();
+    SDL_Delay(150);
+    SDL_SetJoystickVirtualButton(vpad, button, false); SDL_UpdateJoysticks();
+}
+
 void host_event_loop(void) {
     bool inj = getenv("NFS_INJECT") != NULL;
+    vpad_init();
     for (;;) {
         if (inj) inject(ms_now() - t0);
         SDL_Event e;
@@ -158,7 +192,7 @@ void host_event_loop(void) {
             case SDL_EVENT_MOUSE_MOTION:
                 mouse_pos(e.motion.x, e.motion.y);
                 mouse_dx += (int)e.motion.xrel; mouse_dy += (int)e.motion.yrel;
-                if (nwins) post(wins[0].hwnd, WM_MOUSEMOVE, 0, (mouse_y << 16) | (mouse_x & 0xffff));
+                if (nwins) post(wins[0].hwnd, WM_MOUSEMOVE, mk_state(), (mouse_y << 16) | (mouse_x & 0xffff));
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP: {
@@ -167,14 +201,29 @@ void host_event_loop(void) {
                 mouse_btn[b] = d;
                 vk_down[b == 0 ? 1 : b == 1 ? 2 : 4] = d;
                 mouse_pos(e.button.x, e.button.y);
-                if (nwins && b < 2)
-                    post(wins[0].hwnd, b == 0 ? (d ? WM_LBUTTONDOWN : WM_LBUTTONUP) : (d ? WM_RBUTTONDOWN : WM_RBUTTONUP),
-                         0, (mouse_y << 16) | (mouse_x & 0xffff));
+                static const uint32_t msg[3][2] = {{WM_LBUTTONUP, WM_LBUTTONDOWN}, {WM_RBUTTONUP, WM_RBUTTONDOWN}, {0x208, 0x207}};
+                if (nwins) post(wins[0].hwnd, msg[b][d], mk_state(), (mouse_y << 16) | (mouse_x & 0xffff));
                 break;
             }
-            case SDL_EVENT_MOUSE_WHEEL: mouse_dz += (int)(e.wheel.y * 120); break;
+            case SDL_EVENT_MOUSE_WHEEL: {   /* mouse wheel and trackpad two-finger scroll */
+                int delta = (int)(e.wheel.y * 120);
+                mouse_dz += delta;
+                if (nwins && delta) post(wins[0].hwnd, 0x20a, ((uint32_t)(delta & 0xffff) << 16) | mk_state(), (mouse_y << 16) | (mouse_x & 0xffff));
+                break;
+            }
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 if (nwins) { post(wins[0].hwnd, WM_ACTIVATEAPP, 1, 0); post(wins[0].hwnd, WM_ACTIVATE, 1, 0); }
+                break;
+            case SDL_EVENT_GAMEPAD_ADDED: {
+                int i;
+                for (i = 0; i < MAX_PADS && pads[i]; i++) {}
+                if (i < MAX_PADS && (pads[i] = SDL_OpenGamepad(e.gdevice.which)))
+                    LOG("gamepad %d: %s", i, SDL_GetGamepadName(pads[i]));
+                break;
+            }
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                for (int i = 0; i < MAX_PADS; i++)
+                    if (pads[i] && SDL_GetGamepadID(pads[i]) == e.gdevice.which) { SDL_Gamepad *g = pads[i]; pads[i] = NULL; SDL_CloseGamepad(g); }
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 memset((void *)vk_down, 0, sizeof vk_down); memset((void *)dik_down, 0, sizeof dik_down);
@@ -340,6 +389,10 @@ K(DispatchMessageA) {
     uint32_t p = a[0];
     Win *w = win_get(rd32(p));
     TRACE("DispatchMessage hwnd=%#x msg=%#x w=%#x l=%#x", rd32(p), rd32(p + 4), rd32(p + 8), rd32(p + 12));
+    if (getenv("NFS_DUMP_HANDLERS") && rd32(p + 4) == WM_LBUTTONDOWN) {   /* debug: the game's message handler table */
+        uint32_t n = rd32(0x69e570);
+        for (uint32_t i = 0; i < n && i < 128; i++) LOG("handler msg=%#x fn=%#x", rd32(0x69e0e0 + 8 * i), rd32(0x69e0e4 + 8 * i));
+    }
     return call_wndproc(c, w, rd32(p + 4), rd32(p + 8), rd32(p + 12));
 }
 K(DefWindowProcA) {
@@ -389,7 +442,6 @@ int guest_format(char *out, int cap, const char *f, const uint32_t *args) {
 K(wsprintfA) { return guest_format(gstr(a[0]), 1025, gstr(a[1]), a + 2); }
 
 /* ---- window/display functions used by the OpenGL THRASH driver ---- */
-static int disp_w = 640, disp_h = 480;
 K(SetWindowLongA) {
     Win *w = win_get(a[0]);
     if (!w) return 0;

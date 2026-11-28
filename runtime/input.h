@@ -19,3 +19,7 @@ typedef struct KeyEv { uint8_t dik, down; uint32_t time, seq; } KeyEv;
 extern KeyEv keyev[KEYEV_N];
 extern volatile uint32_t keyev_count;   /* total pushed; ring index = count % KEYEV_N */
 void keyev_push(uint8_t dik, bool down);
+
+/* game controllers (opened on the host main thread on hotplug) */
+#define MAX_PADS 4
+extern SDL_Gamepad *volatile pads[MAX_PADS];
