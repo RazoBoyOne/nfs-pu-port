@@ -512,7 +512,8 @@ int main(int argc, char **argv) {
         }
     }
     /* game directory: argument, $NFSPU_DIR, or ../Resources/game next to the binary */
-    const char *dir = argc > 1 ? argv[1] : getenv("NFSPU_DIR");
+    /* argv[1] (ignoring Finder's -psn_ argument), $NFSPU_DIR, or the app bundle's Resources/game link */
+    const char *dir = argc > 1 && strncmp(argv[1], "-psn", 4) ? argv[1] : getenv("NFSPU_DIR");
     char exe[1024]; uint32_t sz = sizeof exe;
     if (!dir) {
         static char d[1024];
@@ -520,7 +521,7 @@ int main(int argc, char **argv) {
         snprintf(d, sizeof d, "%s/../Resources/game", dirname(exe));
         dir = d;
     }
-    if (!realpath(dir, GAME_DIR)) fatal("game directory %s not found", dir);
+    if (!realpath(dir, GAME_DIR)) fatal("Game folder not found (%s). Rebuild the app next to the game files.", dir);
     snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s/SaveData", GAME_DIR);
 
     MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
@@ -585,6 +586,18 @@ int main(int argc, char **argv) {
 
     /* statically imported DLLs initialize before the exe (nfs5.dll patches the game here) */
     { CPU *c = guest_cpu_new(0x100000); tls_cpu = c; attach_real_dlls(c); tls_cpu = NULL; }
+    /* the code was generated from the exe as nfs5.dll patched it at build time; nfs5.ini can change that */
+    if (!strcasecmp(exe_name, "nfs5.exe")) {
+        extern const unsigned char NFS5_PATCH_BLOB[]; extern const unsigned NFS5_PATCH_BLOB_SIZE;
+        unsigned bad = 0;
+        for (unsigned i = 0; i + 8 <= NFS5_PATCH_BLOB_SIZE; ) {
+            uint32_t addr, len; memcpy(&addr, NFS5_PATCH_BLOB + i, 4); memcpy(&len, NFS5_PATCH_BLOB + i + 4, 4);
+            if (memcmp(MEM + addr, NFS5_PATCH_BLOB + i + 8, len)) bad++;
+            i += 8 + len;
+        }
+        if (bad) fatal("nfs5.dll patched the game differently than at build time (%u places): nfs5.ini was changed. "
+                       "Rebuild with recomp/build_nfs5.sh.", bad);
+    }
     uint32_t entry = IMAGE_BASE + rd32(IMAGE_BASE + rd32(IMAGE_BASE + 0x3c) + 24 + 16);
     host_video_init();
     run_main_thread(entry);

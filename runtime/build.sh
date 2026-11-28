@@ -8,5 +8,5 @@ for f in runtime/*.c; do
   clang $CFLAGS -c -I recomp/include -I runtime -I /opt/homebrew/opt/sdl3/include -o build/rt/$(basename $f .c).o $f &
 done
 wait
-clang -o build/nfspu build/rt/*.o build/obj_nfs5/funcs_*.o build/obj_nfs5/functable.o build/obj_glide/*.o build/obj_nfs5dll/*.o -framework OpenGL -L/opt/homebrew/opt/sdl3/lib -lSDL3 -Wl,-rpath,/opt/homebrew/opt/sdl3/lib
+clang -o build/nfspu build/rt/*.o build/obj_nfs5/*.o build/obj_glide/*.o build/obj_nfs5dll/*.o -framework OpenGL -L/opt/homebrew/opt/sdl3/lib -lSDL3 -Wl,-rpath,/opt/homebrew/opt/sdl3/lib
 echo "built build/nfspu"
