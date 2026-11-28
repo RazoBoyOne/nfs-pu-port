@@ -18,6 +18,7 @@ typedef struct Buf {
     double pos;                       /* play position in frames */
     int32_t volume, pan;              /* hundredths of a dB */
     uint32_t refs;
+    void *owner;                      /* the IDirectSound object: releasing it kills its buffers */
 } Buf;
 
 #define NBUF 512
@@ -109,12 +110,24 @@ static void set_format(Buf *b, uint32_t wfx) {
 
 /* ---- IDirectSound ---- */
 K(AddRef) { return 1; }
-K(Release_ds) { return 0; }
+typedef struct DSDev { uint32_t refs; } DSDev;
+K(AddRef_ds) { return ++((DSDev *)com_host(a[0]))->refs; }
+K(Release_ds) {
+    DSDev *d = com_host(a[0]);
+    if (d->refs && --d->refs) return d->refs;
+    /* like DirectSound: the device going away stops and frees all of its buffers */
+    pthread_mutex_lock(&mix_lock);
+    for (int i = 0; i < NBUF; i++)
+        if (bufs[i] && bufs[i]->owner == d) { bufs[i]->playing = false; bufs[i] = NULL; }
+    pthread_mutex_unlock(&mix_lock);
+    TRACE("DirectSound released: its buffers stopped");
+    return 0;
+}
 K(QI_ds) { wr32(a[2], 0); return E_NOINTERFACE; }
 K(CreateSoundBuffer) {   /* (this, desc, ppbuf, outer) */
     uint32_t d = a[1], flags = rd32(d + 4);
     Buf *b = calloc(1, sizeof *b);
-    b->refs = 1;
+    b->refs = 1; b->owner = com_host(a[0]);
     if (flags & 1) {   /* DSBCAPS_PRIMARYBUFFER */
         b->primary = true; b->rate = 22050; b->channels = 2; b->bits = 16; b->align = 4;
     } else {
@@ -265,7 +278,7 @@ K(Stop) {
 K(Restore) { return COM_OK; }
 
 static const ComM DS[] = {
-    {"QueryInterface", QI_ds, 3}, {"AddRef", AddRef, 1}, {"Release", Release_ds, 1},
+    {"QueryInterface", QI_ds, 3}, {"AddRef", AddRef_ds, 1}, {"Release", Release_ds, 1},
     {"CreateSoundBuffer", CreateSoundBuffer, 4}, {"GetCaps", GetCaps_ds, 2},
     {"DuplicateSoundBuffer", DuplicateSoundBuffer, 3}, {"SetCooperativeLevel", SetCooperativeLevel, 3},
     {"Compact", Compact, 1}, {"GetSpeakerConfig", GetSpeakerConfig, 2}, {"SetSpeakerConfig", SetSpeakerConfig, 2},
@@ -283,7 +296,8 @@ static const ComM DSB[] = {
 
 K(DirectSoundCreate) {   /* (guid, lplpDS, outer) */
     if (!vt_ds) { vt_ds = com_vtbl("IDirectSound", DS, 11); vt_buf = com_vtbl("IDirectSoundBuffer", DSB, 21); }
-    wr32(a[1], com_new(vt_ds, NULL));
+    DSDev *d = calloc(1, sizeof *d); d->refs = 1;
+    wr32(a[1], com_new(vt_ds, d));
     TRACE("DirectSoundCreate");
     return COM_OK;
 }

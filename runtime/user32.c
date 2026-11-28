@@ -87,7 +87,8 @@ static void main_show(void *p) {
     Win *w = ((WinReq *)p)->w;
     if (w->sdl) { SDL_ShowWindow(w->sdl); SDL_RaiseWindow(w->sdl); }
 }
-static void main_cursor(void *p) { if (*(int *)p) SDL_ShowCursor(); else SDL_HideCursor(); }
+static void main_cursor_show(void *p) { SDL_ShowCursor(); }
+static void main_cursor_hide(void *p) { SDL_HideCursor(); }
 
 void host_video_init(void) {
     t0 = ms_now();
@@ -100,7 +101,10 @@ void host_video_init(void) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 }
 
+extern volatile int hud_on;
 static void key_event(SDL_KeyboardEvent *e, bool down) {
+    if (down && (e->mod & SDL_KMOD_GUI) && e->scancode == SDL_SCANCODE_J) { hud_on = !hud_on; return; }   /* Cmd+J: HUD */
+    if (e->mod & SDL_KMOD_GUI) return;   /* Cmd shortcuts are for the Mac, not the game */
     KeyMap m = key_map(e->scancode);
     if (m.vk) vk_down[m.vk] = down;
     if (m.dik && dik_down[m.dik] != down) keyev_push(m.dik, down);
@@ -351,9 +355,12 @@ K(LoadCursorA) { return 0x30002; }
 K(SetCursor) { return 0x30002; }
 static int cursor_count;
 K(ShowCursor) {
+    /* the game calls this after every window message: change the system cursor only when its
+       visibility flips, and never wait for the main thread (that caused stutter while moving the mouse) */
+    static int shown = -1;
     int v = a[0] ? ++cursor_count : --cursor_count;
     int show = v >= 0;
-    run_on_main(main_cursor, &show);
+    if (show != shown) { shown = show; SDL_RunOnMainThread(show ? main_cursor_show : main_cursor_hide, NULL, false); }
     return v;
 }
 K(GetCursorPos) { wr32(a[0], mouse_x); wr32(a[0] + 4, mouse_y); return 1; }
