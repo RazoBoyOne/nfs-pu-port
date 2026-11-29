@@ -15,6 +15,7 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_INVALID
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lift as L
+import x87cache as XC
 
 exe, disc_path, out = sys.argv[1:4]
 TAG = sys.argv[4] if len(sys.argv) > 4 else 'main'   # module tag: table symbol GUEST_FUNCS_<tag>
@@ -124,6 +125,21 @@ def goto_or_tail(entry, body, target):
     return f"guest_abort(c, 0x{target:x}u, \"jump outside known code\");"
 
 
+X87CACHE = os.environ.get("X87CACHE", "0") == "1"   # x87 stack caching (x87cache.py): off until checked by the function difftest
+CONTROL = set(COND_J) | {'loop', 'loope', 'loopne', 'jecxz', 'jmp', 'call', 'ret', 'int3', 'hlt', 'int', 'ud2', 'retf'}
+
+
+def fxch_reg(i):
+    """k for fxch st(k) (register form d9 c8+k), else None"""
+    b = bytes(i.bytes)
+    j = 0
+    while j < len(b) and b[j] in L.PREFIXES:
+        j += 1
+    if j + 1 < len(b) and b[j] == 0xd9 and b[j + 1] >> 6 == 3 and (b[j + 1] >> 3) & 7 == 1:
+        return b[j + 1] & 7
+    return None
+
+
 def emit_function(entry):
     body = body_of(entry)
     bset = set(body)
@@ -134,10 +150,55 @@ def emit_function(entry):
     out = [f"void {fname(entry)}(CPU *restrict c) {{"]   # guest memory never overlaps the CPU struct
     if body[0] != entry:
         out.append(f"goto L_{entry:x};")
+    run = None   # x87 stack caching over straight-line code (x87cache.py)
+    # real jump targets: reached by a goto (not only by falling through to the next emitted line)
+    jt = {entry}
+    for k, p in enumerate(body):
+        pi = insn(p)
+        for s2 in successors(pi):
+            if s2 == p + pi.size and k + 1 < len(body) and body[k + 1] == s2 and pi.mnemonic not in CONTROL:
+                continue
+            jt.add(s2)
+
+    def flush():
+        nonlocal run
+        if run is not None:
+            out.append(run.emit())
+            run = None
     for idx, a in enumerate(body):
         i = insn(a)
         m = i.mnemonic
         nxt = a + i.size
+        if X87CACHE and m not in CONTROL:
+            kind, text = None, None
+            try:
+                text = L.lift_x87(i) if L.is_x87(i) else L.lift(i)
+            except L.Unsupported:
+                pass
+            if text is not None:
+                if not L.is_x87(i):
+                    kind = 'plain'
+                else:
+                    k = fxch_reg(i)
+                    kind = 'fxch' if k is not None else 'x87' if XC.cacheable(text) else None
+            if kind:
+                if a in jt:
+                    flush()
+                    out.append(f"L_{a:x}:")
+                if run is None:
+                    run = XC.Run()
+                if kind == 'plain':
+                    run.add_plain(text)
+                elif kind == 'fxch':
+                    run.add_fxch(k)
+                else:
+                    run.add_x87(text)
+                ft_next = body[idx + 1] if idx + 1 < len(body) else None
+                if ft_next != nxt:
+                    flush()
+                    out.append(goto_or_tail(entry, bset, nxt))
+                continue
+        flush()
         line = []
         if a in targets:
             line.append(f"L_{a:x}:")
@@ -198,6 +259,7 @@ def emit_function(entry):
             if ft_next != nxt:
                 line.append(goto_or_tail(entry, bset, nxt))
         out.append(" ".join(line))
+    flush()
     out.append("}")
     stats['instructions emitted'] += len(body)
     return "\n".join(out)

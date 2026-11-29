@@ -357,7 +357,15 @@ K(grBufferSwap) { flush_batch();
         if (on) {
             uint32_t t = rd32(0x6b7c40), d = t - last; last = t;
             hist[d > 7 ? 7 : d]++;
-            if (++n % 600 == 0) { LOG("ticks per frame: 0:%d 1:%d 2:%d 3:%d 4:%d 5:%d 6:%d 7+:%d", hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7]); memset(hist, 0, sizeof hist); }
+            /* the game's 64 Hz race time [0x6559ec] and its step target [0x606a9c] */
+            static uint32_t lt, ls; static int ht[4], hs[4];
+            uint32_t gt = rd32(0x6559ec), gs = rd32(0x606a9c);
+            ht[gt - lt > 3 ? 3 : gt - lt]++; hs[gs - ls > 3 ? 3 : gs - ls]++; lt = gt; ls = gs;
+            if (++n % 600 == 0) {
+                LOG("ticks per frame: 0:%d 1:%d 2:%d 3:%d 4:%d 5:%d 6:%d 7+:%d | time64 0:%d 1:%d 2:%d 3+:%d | steps 0:%d 1:%d 2:%d 3+:%d",
+                    hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], ht[0], ht[1], ht[2], ht[3], hs[0], hs[1], hs[2], hs[3]);
+                memset(hist, 0, sizeof hist); memset(ht, 0, sizeof ht); memset(hs, 0, sizeof hs);
+            }
         }
     }
     {   /* debug: NFS_PEEK=<frame>:<addr>,<addr>... logs guest dwords (hex and float) at that frame */

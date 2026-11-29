@@ -245,3 +245,21 @@ Next step: find what the loop waits for between frames.
   - registers kept in locals;
   - flag liveness;
   - cheaper stack and memory helpers.
+
+### The world updates at 64 Hz (2026-11-29)
+
+- **Tick function `0x4a45d0`, called on the 128 Hz timer:**
+  - `[0x6559e8]`/`[0x6559e0]` count ticks;
+  - the race time `[0x6559ec]` advances every 2nd tick, which is 64 Hz;
+  - `[0x6559f0]` advances every 4th tick (32 Hz) and runs the game logic `0x412e70`/`0x413800`;
+  - the number of ticks to run is kept in step with real time through `0x48d840` (×128, compared with `[0x655a00]`).
+- **Measured per frame (unlocked, Metal):** the race time advances by 1 (about 70% of frames) or 0 (about 30%), never by 2. The main loop renders about one frame per 64 Hz step, plus extra frames between steps.
+- **Experiment:** drawing on every loop pass (skipping the `[0x606aac]` test at `0x415c74`).
+  - FPS went to 94–108, and the CPU was less busy.
+  - But 28% of consecutive frames were byte-identical. The extra frames are repeats, not new motion.
+- **Consequence:** a true 120 FPS look needs interpolation between the 64 Hz states:
+  - in the engine, by drawing objects and the camera between the last two states;
+  - or by frame generation from motion vectors.
+
+  Raising the frame rate alone cannot give it.
+- **x87 stack caching (`recomp/x87cache.py`, `X87CACHE=1`):** the stack is kept in locals over straight-line code. It cut the work in the hottest x87 functions by 25–55%, measured with `sample`. The time saved went into the loop's idle wait. It is off by default until the function difftest has checked it. Use: lower CPU and power at 60 FPS.
