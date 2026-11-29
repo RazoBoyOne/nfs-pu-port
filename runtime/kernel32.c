@@ -451,9 +451,28 @@ K(FormatMessageA) { return 0; }
 K(CreateProcessA) { LOG("CreateProcessA(%s, %s) refused", gstr(a[0]) ?: "", gstr(a[1]) ?: ""); set_last_error(E_FILE_NOT_FOUND); return 0; }
 
 /* ---------------- time ---------------- */
-K(GetTickCount) { return (uint32_t)((now_ns() - t0_ns) / 1000000); }
+/* debug: NFS_TIMELOG=1 logs every 5 s which code asks for the time how often */
+static void timelog(const char *api, uint32_t caller) {
+    static int on = -1; if (on < 0) on = getenv("NFS_TIMELOG") != NULL;
+    if (!on) return;
+    enum { N = 64 };
+    static struct { const char *api; uint32_t caller, n; } tab[N]; static int nt; static uint64_t t0;
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    int i; for (i = 0; i < nt && !(tab[i].caller == caller && tab[i].api == api); i++) {}
+    if (i == nt && nt < N) { tab[nt].api = api; tab[nt].caller = caller; tab[nt].n = 0; nt++; }
+    if (i < N) tab[i].n++;
+    uint64_t now = now_ns(); if (!t0) t0 = now;
+    if (now - t0 > 5000000000ull) {
+        for (int k = 0; k < nt; k++) if (tab[k].n) LOG("time: %s from %#x: %.1f/s", tab[k].api, tab[k].caller, tab[k].n * 1e9 / (now - t0));
+        for (int k = 0; k < nt; k++) tab[k].n = 0;
+        t0 = now;
+    }
+    pthread_mutex_unlock(&m);
+}
+K(GetTickCount) { timelog("GetTickCount", rd32(c->r[ESP])); return (uint32_t)((now_ns() - t0_ns) / 1000000); }
 K(QueryPerformanceFrequency) { wr64(a[0], 10000000); return 1; }
-K(QueryPerformanceCounter) { wr64(a[0], (now_ns() - t0_ns) / 100); return 1; }
+K(QueryPerformanceCounter) { timelog("QueryPerformanceCounter", rd32(c->r[ESP])); wr64(a[0], (now_ns() - t0_ns) / 100); return 1; }
 static void systime(uint32_t p, bool local) {
     time_t t = time(NULL); struct tm tm;
     if (local) localtime_r(&t, &tm); else gmtime_r(&t, &tm);

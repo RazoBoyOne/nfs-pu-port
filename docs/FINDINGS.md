@@ -198,3 +198,21 @@ RC из CW).
 - Found with tools/cov (BLOCKS=1 basic-block coverage per frame window: blocks that stop at the race start)
   and NFS_PEEK.
 - Also fixed on the way: fild/fistp m64 are exact (the CRT memcpy copies 8 bytes through the x87).
+
+## Game clock and physics rate (2026-11-29)
+
+- **The simulation runs at a fixed 128 Hz, independent of the frame rate.**
+  - A one-shot multimedia timer (callback `0x564eb0`) keeps re-arming itself with a 5–8 ms delay.
+  - It keeps a 16.16 fixed-point clock (`[0x6a5c04]`, checked against `GetTickCount`) and does the tick work.
+  - A second loop (`0x5652a0`) counts ticks (`[0x6b7c40]`, `[0x6b7c7c]`) and calls the registered tick handlers (table `0x6b7c20..0x6b7c40`).
+- **Measured with call counts.**
+  - Method: `tools/cov` build with call counts, scripted race with 7 opponents, 60 FPS locked against 82 FPS unlocked.
+  - Car/physics code (`0x49xxxx`–`0x4axxxx` and others) runs at exactly 1024/s at both frame rates: 128 Hz × 8 cars. Related functions run at other multiples of 128 (640, 768, 896, 1088, 1280, 2048/s).
+  - Rendering and most game code scale with the frame rate.
+- **Consequence:** a higher frame rate does not change the physics. 120 FPS is limited only by CPU time per frame.
+  - On Metal, unlocked: about 91 FPS with one core at 100% (the game thread).
+  - Frames show the latest 128 Hz state, with no interpolation. At 120 FPS about one frame in 15 advances two ticks instead of one; at 60 FPS frames alternate 2 and 3 ticks.
+- **Time sources:**
+  - `GetTickCount` is the only clock the game reads: about 1000/s from the dashboard animation blends at `0x4389f2` and `0x438a73`, wrapper `0x53bfd0`.
+  - `rdtsc` is read for CPU speed and timed sequences.
+  - `NFS_TIMELOG=1` logs callers and rates every 5 s.

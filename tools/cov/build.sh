@@ -16,5 +16,5 @@ done
 clang -O2 -c -o build/obj_cov/zz_cov.o tools/cov/cov.c
 wait
 [ -d build/rt ] || runtime/build.sh
-clang -o build/nfspu_cov build/rt/*.o build/obj_cov/*.o build/obj_glide/*.o build/obj_nfs5dll/*.o -framework OpenGL -framework IOKit -framework CoreFoundation -framework CoreText -framework CoreGraphics -lobjc -L/opt/homebrew/opt/sdl3/lib -lSDL3 -Wl,-rpath,/opt/homebrew/opt/sdl3/lib
+clang -o build/nfspu_cov build/rt/*.o build/obj_cov/*.o build/obj_glide/*.o build/obj_nfs5dll/*.o -framework OpenGL -framework Metal -framework QuartzCore -framework Foundation -framework IOKit -framework CoreFoundation -framework CoreText -framework CoreGraphics -lobjc -L/opt/homebrew/opt/sdl3/lib -lSDL3 -Wl,-rpath,/opt/homebrew/opt/sdl3/lib
 echo "built build/nfspu_cov"

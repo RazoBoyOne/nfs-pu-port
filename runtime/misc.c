@@ -64,6 +64,8 @@ K(timeSetEvent) {   /* (delay, resolution, callback, user, flags) */
     for (i = 0; i < NTIMERS && timers[i].used; i++) {}
     if (i == NTIMERS) fatal("too many multimedia timers");
     uint32_t id = next_id++;
+    { static int lg = -1; if (lg < 0) lg = getenv("NFS_TIMELOG") ? 20 : 0;   /* debug: the first timers */
+      if (lg > 0) { lg--; LOG("timeSetEvent(delay %u ms, res %u, callback %#x, user %#x, flags %#x) from %#x -> id %u", a[0], a[1], a[2], a[3], a[4], rd32(c->r[ESP]), id); } }
     timers[i] = (Timer){id, a[0] ? a[0] : 1, a[2], a[3], a[4], mono() + (uint64_t)(a[0] ? a[0] : 1) * 1000000, true};
     pthread_cond_broadcast(&tm_cond);
     pthread_mutex_unlock(&tm_lock);
