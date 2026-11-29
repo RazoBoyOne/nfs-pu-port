@@ -7,14 +7,9 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 > Unofficial, non-commercial, personal project. Not affiliated with or endorsed by Electronic Arts or Porsche.
 > This repository holds no game files: the port reads them from your own copy of the game.
 
-<!-- Screenshots: put the images in docs/screenshots/ and list them here -->
 <p align="center">
-  <img src="docs/screenshots/race.png" width="49%">
-  <img src="docs/screenshots/cockpit.png" width="49%">
-</p>
-<p align="center">
-  <img src="docs/screenshots/menu.png" width="49%">
-  <img src="docs/screenshots/hud.png" width="49%">
+  <img src="docs/screenshots/race.webp" width="49%" alt="Racing in the mountains, 8 cars, widescreen">
+  <img src="docs/screenshots/pause-menu.webp" width="49%" alt="Pause menu over the race">
 </p>
 
 ## Highlights
