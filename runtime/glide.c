@@ -351,6 +351,15 @@ K(grBufferSwap) { flush_batch();
     cov_frame(swap_count);
     { bool was = glide_in_race(); fogless_frames = frame_fog ? 0 : fogless_frames + 1; frame_fog = false;
       if (was != glide_in_race()) LOG("race view %s (frame %d)", glide_in_race() ? "on" : "off", swap_count); }
+    {   /* debug: NFS_TICKLOG=1 logs every 600 frames how many 128 Hz game ticks each frame advanced */
+        static int on = -1; static uint32_t last; static int hist[8], n;
+        if (on < 0) on = getenv("NFS_TICKLOG") != NULL;
+        if (on) {
+            uint32_t t = rd32(0x6b7c40), d = t - last; last = t;
+            hist[d > 7 ? 7 : d]++;
+            if (++n % 600 == 0) { LOG("ticks per frame: 0:%d 1:%d 2:%d 3:%d 4:%d 5:%d 6:%d 7+:%d", hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7]); memset(hist, 0, sizeof hist); }
+        }
+    }
     {   /* debug: NFS_PEEK=<frame>:<addr>,<addr>... logs guest dwords (hex and float) at that frame */
         static const char *pk = (const char *)1;
         if (pk == (const char *)1) pk = getenv("NFS_PEEK");

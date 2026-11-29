@@ -554,10 +554,10 @@ static void mt_blit(const uint8_t *img, int x, int y, int w, int h, bool keyed, 
 static void mt_attach(void) { setup(); }
 static void mt_invalidate(void) {}
 static void mt_target(int *fw, int *fh, int *gw, int *gh) { setup(); ensure_target(); *fw = tgt_w; *fh = tgt_h; *gw = game_w; *gh = game_h; }
-static void mt_finish(void) {
-    if (!ready) return;
-    end_pass(); [cb commit]; [cb waitUntilCompleted]; new_cb();
-}
+/* grFinish (the driver calls it every frame): nothing here needs the CPU to wait for the GPU (reads of
+   the frame or of textures wait for their own data), so it does not stall; frames in flight stay limited
+   by the present */
+static void mt_finish(void) {}
 static int drawable_w, drawable_h;
 static void mt_present(void) {
     setup();
