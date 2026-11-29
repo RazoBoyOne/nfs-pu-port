@@ -39,7 +39,10 @@ typedef struct CPU {
     uint32_t xmm[8][4];                   /* SSE registers (only scalar float moves/compares are lifted) */
 } CPU;
 
-extern uint8_t *MEM; /* base of the 4 GB guest address space */
+/* base of the 4 GB guest address space: mapped at this fixed host address at start, so every
+   guest memory access uses a constant base (no reload of a global pointer after each store) */
+#define MEM_FIXED 0x600000000000ull
+#define MEM ((uint8_t *)MEM_FIXED)
 
 void guest_abort(CPU *c, uint32_t eip, const char *why) __attribute__((noreturn));
 void rt_cpuid(CPU *c);

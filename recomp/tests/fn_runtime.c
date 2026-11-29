@@ -12,7 +12,6 @@ _Thread_local int64_t x87_box[64];
 _Thread_local uint32_t x87_box_n;
 _Thread_local uint32_t eflags_id;   /* EFLAGS.ID (cpu.h) */
 
-uint8_t *MEM;
 const GuestFunc *GUEST_FUNCS;
 unsigned GUEST_FUNCS_COUNT;
 static sigjmp_buf jb;
@@ -57,7 +56,10 @@ uint32_t t_msg_eip(void) { return msg_eip; }
 
 uint8_t *t_init(void) {
     GUEST_FUNCS = GUEST_FUNCS_main; GUEST_FUNCS_COUNT = GUEST_FUNCS_main_COUNT;
-    MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    {   /* the guest address space at its fixed place (see cpu.h); never over an existing mapping */
+        void *m = mmap((void *)MEM_FIXED, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (m != (void *)MEM_FIXED) { fprintf(stderr, "guest memory could not be mapped at %#llx (got %p)\n", MEM_FIXED, m); _exit(71); }
+    }
     static uint8_t altstack[1 << 16];
     stack_t ss = {.ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0};
     sigaltstack(&ss, 0);

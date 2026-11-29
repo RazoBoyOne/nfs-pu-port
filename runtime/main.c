@@ -11,7 +11,6 @@
 #include <libgen.h>
 #include <mach-o/dyld.h>
 
-uint8_t *MEM;
 const GuestFunc *GUEST_FUNCS;
 unsigned GUEST_FUNCS_COUNT;
 /* the OpenGL THRASH driver shares 0x10000000 with nfs5.dll: only linked with -DNFS_WITH_GL_DRIVER */
@@ -559,8 +558,10 @@ int main(int argc, char **argv) {
         }
     }
 
-    MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    if (MEM == MAP_FAILED) fatal("cannot reserve 4 GB guest space");
+    {   /* the guest address space at its fixed place (see cpu.h); never over an existing mapping */
+        void *m = mmap((void *)MEM_FIXED, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (m != (void *)MEM_FIXED) { fprintf(stderr, "guest memory could not be mapped at %#llx (got %p)\n", MEM_FIXED, m); _exit(71); }
+    }
     peb = host_alloc(0x1000);
 
     kernel32_init(); user32_init(); misc_init(); registry_init(); dinput_init(); ddraw_init(); dsound_init(); glide_init();
