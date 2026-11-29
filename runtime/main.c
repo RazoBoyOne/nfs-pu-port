@@ -134,9 +134,15 @@ void *com_host(uint32_t obj) {
 /* ---------------- guest calls ---------------- */
 /* debug: NFS_TRACE_EXPORT=<addr> logs calls (args, result) of one guest function reached indirectly */
 static uint32_t trace_export;
+/* indirect calls repeat the same few targets: a small per-thread cache in front of the binary search */
+typedef struct DispCache { uint32_t addr; void (*fn)(CPU *); } DispCache;
+static _Thread_local DispCache disp_cache[1024];
 void dispatch(CPU *c, uint32_t t) {
     if (t >= THUNK_BASE && t < THUNK_BASE + 16 * THUNK_MAX) { call_thunk(c, t); return; }
-    void (*f)(CPU *) = guest_func_lookup(t);
+    DispCache *dc = &disp_cache[(t ^ (t >> 10)) & 1023];
+    void (*f)(CPU *);
+    if (dc->addr == t && dc->fn) f = dc->fn;
+    else { f = guest_func_lookup(t); if (f) { dc->addr = t; dc->fn = f; } }
     if (!f) fatal("call/jump to unknown guest address %#x (return address %#x)", t, rd32(c->r[ESP]));
     if (trace_export && t == trace_export) {
         uint32_t e = c->r[ESP];

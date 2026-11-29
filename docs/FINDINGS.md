@@ -216,3 +216,16 @@ RC из CW).
   - `GetTickCount` is the only clock the game reads: about 1000/s from the dashboard animation blends at `0x4389f2` and `0x438a73`, wrapper `0x53bfd0`.
   - `rdtsc` is read for CPU speed and timed sequences.
   - `NFS_TIMELOG=1` logs callers and rates every 5 s.
+
+### Unlocked frame rate stays at about 91 FPS (2026-11-29, open question)
+
+On Metal, unlocked, in the scripted race with 7 opponents, every variant measured 90–93 FPS:
+- vsync on or off;
+- `grFinish` stall removed;
+- `restrict` on the CPU pointer in the generated code;
+- `-O3 -mcpu=native`;
+- per-thread dispatch cache.
+
+The game thread is at 100%, and frames advance 1–2 of the 128 Hz ticks (1.4 on average, which gives 128 / 1.4 ≈ 91).
+A frame rate that does not move with the speed of the code suggests that the main loop paces itself on the game clock, possibly spinning in its message pump (`0x4b0fa0` → `0x5366e0` and the loop around `0x4152e0`), rather than being limited by the speed of the code.
+Next step: find what the loop waits for between frames.

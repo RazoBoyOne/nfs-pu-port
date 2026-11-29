@@ -131,7 +131,7 @@ def emit_function(entry):
     for a in body:
         for s in successors(insn(a)):
             targets.add(s)
-    out = [f"void {fname(entry)}(CPU *c) {{"]
+    out = [f"void {fname(entry)}(CPU *restrict c) {{"]   # guest memory never overlaps the CPU struct
     if body[0] != entry:
         out.append(f"goto L_{entry:x};")
     for idx, a in enumerate(body):
