@@ -15,6 +15,7 @@
 
 volatile float stat_cpu = -1, stat_gpu = -1, stat_ram_mb = -1;
 volatile float stat_game_w = -1, stat_sys_w = -1;   /* the game's CPU power; the whole Mac (SMC, or battery drain) */
+volatile float stat_cpu_c = -1, stat_gpu_c = -1;    /* hottest CPU / GPU die sensor, deg C (SMC Tp/Te, Tg) */
 
 /* SMC (AppleSMC user client, readable without root): "PSTR" = total system power, float watts */
 typedef struct { char major, minor, build, reserved; uint16_t release; } SMCVers;
@@ -41,6 +42,45 @@ static bool smc_read(const char *k, float *out) {
     if (type != ('f' << 24 | 'l' << 16 | 't' << 8 | ' ') || in.info.size != 4) return false;
     memcpy(out, o.bytes, 4);
     return *out >= 0 && *out < 1000;
+}
+/* temperature sensors: SMC keys Tp* / Te* (CPU clusters) and Tg* (GPU), float deg C; found once by
+   walking the key list (names differ between chip generations) */
+#define FLT ('f' << 24 | 'l' << 16 | 't' << 8 | ' ')
+static uint32_t tkeys[2][128]; static int ntkeys[2] = {-1, -1};
+static bool smc_call(SMCData *in, SMCData *o) {
+    size_t n = sizeof *o; memset(o, 0, sizeof *o);
+    return IOConnectCallStructMethod(smc, 2, in, sizeof *in, o, &n) == KERN_SUCCESS && !o->result;
+}
+static void temps_find(void) {
+    float dummy; ntkeys[0] = ntkeys[1] = 0;
+    if (!smc && !smc_read("PSTR", &dummy) && !smc) return;
+    SMCData in = {0}, o;
+    in.key = '#' << 24 | 'K' << 16 | 'E' << 8 | 'Y'; in.cmd = 9;
+    if (!smc_call(&in, &o)) return;
+    in.info.size = o.info.size; in.cmd = 5;
+    if (!smc_call(&in, &o)) return;
+    uint32_t n = (uint32_t)o.bytes[0] << 24 | o.bytes[1] << 16 | o.bytes[2] << 8 | o.bytes[3];
+    for (uint32_t i = 0; i < n && i < 10000; i++) {
+        SMCData q = {0}; q.cmd = 8; q.data32 = i;
+        if (!smc_call(&q, &o)) continue;
+        uint32_t k = o.key; char c0 = k >> 24, c1 = k >> 16;
+        int g = c0 != 'T' ? -1 : (c1 == 'p' || c1 == 'e') ? 0 : c1 == 'g' ? 1 : -1;
+        if (g < 0 || ntkeys[g] >= 128) continue;
+        SMCData r = {0}; r.key = k; r.cmd = 9;
+        if (!smc_call(&r, &o) || o.info.type != FLT || o.info.size != 4) continue;
+        tkeys[g][ntkeys[g]++] = k;
+    }
+}
+static float temp_max(int g) {
+    float best = -1;
+    for (int i = 0; i < ntkeys[g]; i++) {
+        SMCData in = {0}, o; in.key = tkeys[g][i]; in.cmd = 5; in.info.size = 4;
+        float f;
+        if (!smc_call(&in, &o)) continue;
+        memcpy(&f, o.bytes, 4);
+        if (f > 5 && f < 150 && f > best) best = f;
+    }
+    return best;
 }
 /* battery drain in watts while on battery (fallback when the SMC key is not there) */
 static float battery_w(void) {
@@ -94,6 +134,8 @@ static void *sampler(void *arg) {
         }
         float p;
         stat_sys_w = smc_read("PSTR", &p) ? p : battery_w();
+        if (ntkeys[0] < 0) temps_find();
+        stat_cpu_c = temp_max(0); stat_gpu_c = temp_max(1);
         usleep(500000);
     }
     return NULL;

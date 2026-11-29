@@ -110,7 +110,7 @@ void host_video_init(void) {
 extern volatile int hud_on;
 extern volatile int lock60;
 static void key_event(SDL_KeyboardEvent *e, bool down) {
-    if (down && (e->mod & SDL_KMOD_GUI) && e->scancode == SDL_SCANCODE_J) { hud_on = !hud_on; return; }   /* Cmd+J: HUD */
+    if (down && (e->mod & SDL_KMOD_GUI) && e->scancode == SDL_SCANCODE_J) { hud_on = hud_on <= 0; return; }   /* Cmd+J: HUD */
     if (down && (e->mod & SDL_KMOD_GUI) && e->scancode == SDL_SCANCODE_L) { lock60 = lock60 <= 0; return; }   /* Cmd+L: even 60 FPS */
     if (down && (e->mod & SDL_KMOD_GUI) && e->scancode == SDL_SCANCODE_F && nwins && wins[0].sdl) {     /* Cmd+F: full screen */
         SDL_SetWindowFullscreen(wins[0].sdl, !(SDL_GetWindowFlags(wins[0].sdl) & SDL_WINDOW_FULLSCREEN));

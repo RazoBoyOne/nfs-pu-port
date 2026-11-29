@@ -89,7 +89,7 @@ static void ensure_fbo(void) {
 static void save_frame(void);
 static int vsync_interval(void);
 
-/* ---- performance HUD (default on; NFS_HUD=0 disables, Cmd+J toggles): FPS and a frame-time graph ---- */
+/* ---- performance HUD (default off; Cmd+J toggles, NFS_HUD=1 starts with it on): FPS and a frame-time graph ---- */
 volatile int hud_on = -1;
 static bool glide_drv_active;   /* the Glide renderer runs (its race detection gates the 60 FPS lock) */
 volatile int lock60 = -1;   /* even 60 Hz (present every Nth refresh): on by default, Cmd+L toggles,
@@ -121,7 +121,12 @@ static void hud_text(float x, float y, float px, const char *t) {
     glEnd();
 }
 static void hud_draw(int ww, int wh, float frame_ms) {
-    if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = !(e && *e == '0'); glyphs_init(); void stats_start(void); stats_start(); }
+    static bool inited;
+    if (!inited) {   /* once, whatever Cmd+J did before the first frame */
+        inited = true;
+        if (hud_on < 0) { const char *e = getenv("NFS_HUD"); hud_on = e && *e && *e != '0'; }
+        glyphs_init(); void stats_start(void); stats_start();
+    }
     ft_hist[ft_pos++ % 240] = frame_ms;
     static int fps_dbg = -1; if (fps_dbg < 0) fps_dbg = getenv("NFS_FPS") != NULL;
     if (fps_dbg) {   /* debug: every 240 frames, average / worst frame and hitch count */

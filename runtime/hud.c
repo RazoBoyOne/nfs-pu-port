@@ -15,7 +15,7 @@
 #include <sys/sysctl.h>
 #include <math.h>
 
-extern volatile float stat_cpu, stat_gpu, stat_ram_mb, stat_game_w, stat_sys_w;
+extern volatile float stat_cpu, stat_gpu, stat_ram_mb, stat_game_w, stat_sys_w, stat_cpu_c, stat_gpu_c;
 SDL_Window *main_sdl_window(void);
 
 /* ---------------- text ---------------- */
@@ -158,6 +158,8 @@ void hud_render(int ww, int wh, const float *hist, int n, int pos, int cap, floa
     snprintf(v[0], 64, "%s", chip); snprintf(v[1], 64, "%s", os); snprintf(v[2], 64, "%s  %s", gpu, refresh);
     snprintf(v[3], 64, "%s", pipeline); snprintf(v[4], 64, "%d x %d", game_w, game_h); snprintf(v[5], 64, "%d x %d", fbo_w, fbo_h);
     snprintf(v[6], 64, "%.0f %%", stat_cpu < 0 ? 0 : stat_cpu); snprintf(v[7], 64, "%.0f %%", stat_gpu < 0 ? 0 : stat_gpu);
+    if (stat_cpu_c > 0) snprintf(v[6] + strlen(v[6]), 64 - strlen(v[6]), "  %.0f \u00b0C", stat_cpu_c);
+    if (stat_gpu_c > 0) snprintf(v[7] + strlen(v[7]), 64 - strlen(v[7]), "  %.0f \u00b0C", stat_gpu_c);
     snprintf(v[8], 64, "%.0f MB", stat_ram_mb < 0 ? 0 : stat_ram_mb);
     /* power: the game's own CPU energy, and the whole Mac (SMC sensor, or battery drain) */
     if (stat_sys_w >= 0) snprintf(v[9], 64, "game %.1f W  Mac %.1f W", stat_game_w < 0 ? 0 : stat_game_w, stat_sys_w);
