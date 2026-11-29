@@ -23,6 +23,12 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 - **Performance overlay.** Shows chip, macOS, display, CPU/GPU load and temperatures, RAM, power draw, FPS and a frame-time graph.
 - **Standalone app.** A single `.app` with the game inside it, so it can run from any folder or a USB drive. Saves are kept in `~/Library/Application Support/NFS Porsche`.
 
+## Displays and resolution
+
+Widescreen mode adapts to the usable area of your display. On a MacBook with a notch, that area is roughly 16:10 below the notch. A typical external monitor uses 16:9. The width shown in the game's video settings changes to match, so the game fills the available area in full screen without side bars.
+
+The dimensions shown in the game's settings control the layout of the HUD and menus. The port draws the 3D scene at the window's available pixel resolution, including the extra pixels on Retina displays.
+
 ## Controls
 
 | Keys  | Action                                  |
@@ -32,6 +38,7 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 | Cmd+F | Toggle full screen                      |
 
 Everything else is the game's own controls (keyboard, mouse, gamepad), configured in its options menu.
+Keyboard remapping was fixed in v0.93. You can change key bindings from the in-game Controls menu.
 
 ## How it works
 
