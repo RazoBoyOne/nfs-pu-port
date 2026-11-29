@@ -93,6 +93,7 @@ static void main_show(void *p) {
     Win *w = ((WinReq *)p)->w;
     if (w->sdl) { SDL_ShowWindow(w->sdl); SDL_RaiseWindow(w->sdl); }
 }
+static int cursor_count;   /* the game's ShowCursor counter: hidden while < 0 */
 static void main_cursor_show(void *p) { SDL_ShowCursor(); }
 static void main_cursor_hide(void *p) { SDL_HideCursor(); }
 
@@ -116,8 +117,11 @@ static void key_event(SDL_KeyboardEvent *e, bool down) {
         SDL_SetWindowFullscreen(wins[0].sdl, !(SDL_GetWindowFlags(wins[0].sdl) & SDL_WINDOW_FULLSCREEN));
         return;
     }
-    if (e->mod & SDL_KMOD_GUI) return;   /* Cmd shortcuts are for the Mac, not the game */
     KeyMap m = key_map(e->scancode);
+    /* Cmd shortcuts are for the Mac, not the game; but a release always goes through (Shift let go
+       while Cmd is still held, as in Cmd+Shift+4, would otherwise stay pressed for the game) */
+    if (down && (e->mod & SDL_KMOD_GUI)) return;
+    if (!down && !(m.vk && vk_down[m.vk]) && !(m.dik && dik_down[m.dik])) return;   /* never pressed for the game */
     if (m.vk) vk_down[m.vk] = down;
     if (m.dik && dik_down[m.dik] != down) keyev_push(m.dik, down);
     if (m.dik) dik_down[m.dik] = down;
@@ -284,6 +288,8 @@ void host_event_loop(void) {
             }
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 if (nwins) { post(wins[0].hwnd, WM_ACTIVATEAPP, 1, 0); post(wins[0].hwnd, WM_ACTIVATE, 1, 0); }
+                if (cursor_count < 0) SDL_HideCursor();   /* macOS shows the cursor again after a Space switch */
+                LOG("window focus gained");
                 break;
             case SDL_EVENT_GAMEPAD_ADDED: {
                 int i;
@@ -317,8 +323,12 @@ void host_event_loop(void) {
                 for (int i = 0; i < MAX_PADS; i++)
                     if (pads[i] && SDL_GetGamepadID(pads[i]) == e.gdevice.which) { SDL_Gamepad *g = pads[i]; pads[i] = NULL; SDL_CloseGamepad(g); }
                 break;
-            case SDL_EVENT_WINDOW_FOCUS_LOST:
-                memset((void *)vk_down, 0, sizeof vk_down); memset((void *)dik_down, 0, sizeof dik_down);
+            case SDL_EVENT_WINDOW_FOCUS_LOST:   /* keys held now get no release event: let them go for the game too */
+                for (int k = 0; k < 256; k++) {
+                    if (dik_down[k]) { keyev_push((uint8_t)k, false); dik_down[k] = 0; }
+                    if (vk_down[k]) { vk_down[k] = 0; if (nwins) post(wins[0].hwnd, WM_KEYUP, k, 0xc0000001u); }
+                }
+                LOG("window focus lost");
                 break;
             }
         } while (SDL_PollEvent(&e));
@@ -440,7 +450,6 @@ K(SystemParametersInfoA) { if (a[2] && a[0] != 0x61) wr32(a[2], 0); return 1; }
 K(LoadIconA) { return 0x30001; }
 K(LoadCursorA) { return 0x30002; }
 K(SetCursor) { return 0x30002; }
-static int cursor_count;
 K(ShowCursor) {
     /* the game calls this after every window message: change the system cursor only when its
        visibility flips, and never wait for the main thread (that caused stutter while moving the mouse) */
