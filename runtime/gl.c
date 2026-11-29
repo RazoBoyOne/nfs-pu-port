@@ -145,9 +145,40 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     for (int i = 0; i < n; i++) avg += ft_hist[(ft_pos - 1 - i + 240) % 240];
     avg = n ? avg / n : 0;
     static const char *drv = (const char *)1; if (drv == (const char *)1) drv = getenv("NFS_DRIVER");
-    void hud_render(int, int, const float *, int, int, int, float, int, int, int, int, const char *);
-    hud_render(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
-               drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL");
+    const uint8_t *hud_bitmap(int, int, const float *, int, int, int, float, int, int, int, int, const char *, int *, int *, int *, int *);
+    int x, y, w, h;
+    const uint8_t *px = hud_bitmap(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
+                                   drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL", &x, &y, &w, &h);
+    /* the panel bitmap (premultiplied, top row first) over the window image */
+    static GLuint tex;
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, ww, wh, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_TEXTURE); glPushMatrix(); glLoadIdentity();
+    glUseProgram(0);
+    for (int u = 3; u >= 1; u--) { glActiveTexture(GL_TEXTURE0 + u); glDisable(GL_TEXTURE_2D); }
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_FOG); glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_LIGHTING);
+    glColorMask(1, 1, 1, 1);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glViewport(0, 0, ww, wh);
+    if (!tex) glGenTextures(1, &tex);
+    glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(x, y); glTexCoord2f(1, 0); glVertex2f(x + w, y);
+    glTexCoord2f(1, 1); glVertex2f(x + w, y + h); glTexCoord2f(0, 1); glVertex2f(x, y + h);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glMatrixMode(GL_TEXTURE); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glPopAttrib();
 }
 extern volatile float stat_cpu, stat_gpu, stat_game_w, stat_sys_w;
 static void LOG_FPS(double f) { static int on = -1; if (on < 0) on = getenv("NFS_FPS") != NULL; if (on) LOG("fps %.1f cpu %.0f%% gpu %.0f%% game %.1f W mac %.1f W", f, stat_cpu, stat_gpu, stat_game_w, stat_sys_w); }
