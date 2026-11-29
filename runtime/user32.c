@@ -206,8 +206,10 @@ static void inject(uint64_t ms) {
     static const Step script3[] = {
         {17000, 6, 0, 0}, {18000, 6, 100, 0}, {19000, 6, 0, 100}, {20000, 6, -50, -50}, {30000, 6, 0, 0},
     };
+    /* NFS_INJECT=4: full screen on at 8 s, off at 20 s (window/drawable resize checks) */
+    static const Step script4[] = { {8000, 7, 0, 0}, {20000, 7, 0, 0}, {40000, 6, 0, 0} };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
     if (step >= nsc || ms < script[step].at) return;
     SDL_Event e = {0};
@@ -230,6 +232,7 @@ static void inject(uint64_t ms) {
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
     case 3: vpad_press(script[step].a); break;
+    case 7: if (w) SDL_SetWindowFullscreen(w, !(SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN)); LOG("inject: full screen toggled"); break;
     case 6: e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.which = INJ_ID; e.motion.x = last_x; e.motion.y = last_y;
             e.motion.xrel = (float)script[step].a; e.motion.yrel = (float)script[step].b; SDL_PushEvent(&e);
             LOG("inject rel %d,%d", script[step].a, script[step].b); break;
