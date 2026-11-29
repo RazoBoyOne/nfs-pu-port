@@ -41,6 +41,20 @@ K(CreateDevice) {   /* (this, rguid, lplpDev, outer) */
 K(EnumDevices) {   /* (this, type, callback, ref, flags) */
     TRACE("DirectInput EnumDevices type=%u", a[1]);
     uint32_t type = a[1] & 0xff;
+    if (type == 0 || type == 3) {
+        /* the system keyboard first, as Windows lists it: the controls screen finds the keyboard in this
+           list (without it no key could be assigned) */
+        uint32_t p = host_alloc(580);
+        memset(MEM + p, 0, 580);
+        wr32(p, 580);
+        static const uint8_t sysk[16] = {0x61, 0x2b, 0x1d, 0x6f, 0xa0, 0xd5, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00};   /* GUID_SysKeyboard */
+        memcpy(MEM + p + 4, sysk, 16); memcpy(MEM + p + 20, sysk, 16);
+        wr32(p + 36, 0x0403);   /* DIDEVTYPE_KEYBOARD, DIDEVTYPEKEYBOARD_PCENH */
+        snprintf((char *)MEM + p + 40, 260, "%s", "Keyboard");
+        snprintf((char *)MEM + p + 300, 260, "%s", "Keyboard");
+        uint32_t args[2] = {p, a[3]};
+        if (!call_guest(c, a[2], 2, args)) return COM_OK;   /* DIENUM_STOP */
+    }
     if (type != 0 && type != 4) return COM_OK;   /* all devices / DIDEVTYPE_JOYSTICK */
     for (int i = 0; i < MAX_PADS; i++) {
         SDL_Gamepad *g = pads[i];
@@ -75,7 +89,7 @@ K(GetCapabilities) {
     Dev *d = dev(a[0]);
     inlog("GetCapabilities", d->kind, rd32(c->r[ESP]));
     wr32(p + 4, 0x00000001);   /* DIDC_ATTACHED */
-    wr32(p + 8, d->kind == DEV_KEYBOARD ? 0x13 : d->kind == DEV_MOUSE ? 0x12 : 0x00010404);
+    wr32(p + 8, d->kind == DEV_KEYBOARD ? 0x0403 : d->kind == DEV_MOUSE ? 0x0202 : 0x00010404);   /* DirectInput 5 device types */
     wr32(p + 12, d->kind == DEV_KEYBOARD ? 0 : d->kind == DEV_MOUSE ? 3 : 6);
     wr32(p + 16, d->kind == DEV_KEYBOARD ? 128 : d->kind == DEV_MOUSE ? 4 : 14);
     wr32(p + 20, d->kind == DEV_JOY ? 1 : 0);
