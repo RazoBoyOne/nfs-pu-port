@@ -9,7 +9,7 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 
 <p align="center">
   <img src="docs/screenshots/race.webp" width="49%" alt="Racing in the mountains, 8 cars, widescreen">
-  <img src="docs/screenshots/pause-menu.webp" width="49%" alt="Pause menu over the race">
+  <img src="docs/screenshots/menu-hud.jpg" width="49%" alt="Quick race menu with the performance overlay">
 </p>
 
 ## Highlights
