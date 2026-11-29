@@ -1,12 +1,10 @@
-/* Glide 3 for the recompiled Glide THRASH driver (voodoo2z.dll), implemented on OpenGL 2.1.
+/* Glide 3 for the recompiled Glide THRASH driver (voodoo2z.dll); drawing goes through a render backend (rbackend.h).
    Glide hands over screen-space vertices (x, y in pixels, 1/w, s/w, t/w, colors 0..255); the
    combine units, table fog, alpha test, chroma key and the W buffer are done in one GLSL program.
    The game resolution is mapped onto the (possibly larger) offscreen target shared with gl.c. */
 #include "rt.h"
+#include "rbackend.h"
 #include <SDL3/SDL.h>
-#define GL_SILENCE_DEPRECATION
-#include <OpenGL/gl.h>
-#include <OpenGL/glext.h>
 #include <math.h>
 #include <time.h>
 #include <strings.h>
@@ -24,17 +22,13 @@ static bool gl_ready;
     static uint32_t name##_impl(CPU *c, const uint32_t *a); \
     static uint32_t name(CPU *c, const uint32_t *a) { \
         pthread_once(&glide_once, glide_lock_init); pthread_mutex_lock(&glide_lock); \
-        if (gl_ready) glide_gl_attach(); \
+        if (gl_ready) rb_attach(); \
         uint32_t r = name##_impl(c, a); \
         pthread_mutex_unlock(&glide_lock); return r; } \
     static uint32_t name##_impl(CPU *c, const uint32_t *a)
 static inline float F(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
 static inline float rdf(uint32_t addr) { float f; memcpy(&f, MEM + addr, 4); return f; }
 
-void glide_gl_attach(void);
-void glide_gl_invalidate(void);
-void glide_gl_present(void);
-void glide_gl_target(int *fw, int *fh, int *gw, int *gh);
 void game_set_mode(int w, int h);
 
 /* ---------------- state ---------------- */
@@ -62,7 +56,7 @@ static TexComb tc[2] = {{1, 0, 1, 0, 0, 0}, {1, 0, 1, 0, 0, 0}};
 
 /* textures: Glide texture memory addresses -> GL textures */
 typedef struct GTex {
-    int tmu; uint32_t addr; GLuint id;
+    int tmu; uint32_t addr; int id;   /* backend texture */
     int large_log2, small_log2, aspect_log2, fmt;
     int w, h;                               /* largest level */
 } GTex;
@@ -73,276 +67,70 @@ static int filt_min[2] = {1, 1}, filt_mag[2] = {1, 1}, clamp_s[2], clamp_t[2], m
 static uint32_t palette[256];
 static int tex_enabled_any;
 
-static GLuint prog;
-static GLuint fog_tex;
-
-/* ---------------- shader ---------------- */
-static const char *VS =
-    "#version 120\n"
-    "uniform vec2 res;\n"
-    "attribute vec4 a_pos;\n"      /* x, y, z(0..65535), oow */
-    "attribute vec4 a_col;\n"      /* 0..255 */
-    "attribute vec3 a_t0;\n"       /* sow, tow, qow */
-    "attribute vec3 a_t1;\n"
-    "attribute float a_fog;\n"
-    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog;\n"
-    "void main() {\n"
-    "  gl_Position = vec4(a_pos.x / res.x * 2.0 - 1.0, 1.0 - a_pos.y / res.y * 2.0, 0.0, 1.0);\n"
-    "  v_col = a_col / 255.0; v_t0 = a_t0; v_t1 = a_t1; v_oow = a_pos.w; v_z = a_pos.z; v_fog = a_fog;\n"
-    "}\n";
-
-/* Glide combine: f(local, other) per function, scaled by a factor; all in 0..1 */
-static const char *FS =
-    "uniform sampler2D tex0, tex1; uniform vec2 scale0, scale1;\n"
-    "uniform vec3 fog_color; uniform sampler2D fog_tab;\n"
-    "uniform float alpha_ref;\n"
-    "uniform vec3 chroma;\n"
-    "uniform float bias;\n"
-    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog;\n"
-    "vec3 frgb(int f, vec3 l, vec3 o, float la) {\n"
-    "  if (f == 0) return vec3(0.0);\n"
-    "  if (f == 1) return l;\n"
-    "  if (f == 2) return vec3(la);\n"
-    "  return o;\n"   /* placeholder, real work below */
-    "}\n"
-    "vec3 comb_rgb(int func, vec3 fac, vec3 l, float la, vec3 o) {\n"
-    "  if (func == 0) return vec3(0.0);\n"
-    "  if (func == 1) return l;\n"
-    "  if (func == 2) return vec3(la);\n"
-    "  if (func == 3) return fac * o;\n"
-    "  if (func == 4) return fac * o + l;\n"
-    "  if (func == 5) return fac * o + vec3(la);\n"
-    "  if (func == 6) return fac * (o - l);\n"
-    "  if (func == 7) return fac * (o - l) + l;\n"
-    "  if (func == 8) return fac * (o - l) + vec3(la);\n"
-    "  if (func == 9) return fac * (-l) + l;\n"
-    "  return fac * (-l) + vec3(la);\n"   /* 0x10 */
-    "}\n"
-    "float comb_a(int func, float fac, float l, float o) {\n"
-    "  if (func == 0) return 0.0;\n"
-    "  if (func == 1 || func == 2) return l;\n"
-    "  if (func == 3) return fac * o;\n"
-    "  if (func == 4 || func == 5) return fac * o + l;\n"
-    "  if (func == 6) return fac * (o - l);\n"
-    "  if (func == 7 || func == 8) return fac * (o - l) + l;\n"
-    "  return fac * (-l) + l;\n"
-    "}\n"
-    /* color/alpha combine factor: 0 zero, 1 local, 2 other alpha, 3 local alpha, 4 texture alpha,
-       5 texture rgb, 8 one, 9 1-local, 10 1-other alpha, 11 1-local alpha, 12 1-texture alpha */
-    "vec3 cfac(int f, vec3 l, float la, float oa, vec4 t) {\n"
-    "  if (f == 0) return vec3(0.0); if (f == 1) return l; if (f == 2) return vec3(oa); if (f == 3) return vec3(la);\n"
-    "  if (f == 4) return vec3(t.a); if (f == 5) return t.rgb; if (f == 8) return vec3(1.0); if (f == 9) return 1.0 - l;\n"
-    "  if (f == 10) return vec3(1.0 - oa); if (f == 11) return vec3(1.0 - la); if (f == 12) return vec3(1.0 - t.a);\n"
-    "  return vec3(1.0);\n"
-    "}\n"
-    "float afac(int f, float l, float oa, vec4 t) {\n"
-    "  if (f == 0) return 0.0; if (f == 1 || f == 3) return l; if (f == 2) return oa; if (f == 4) return t.a;\n"
-    "  if (f == 8) return 1.0; if (f == 9 || f == 11) return 1.0 - l; if (f == 10) return 1.0 - oa; if (f == 12) return 1.0 - t.a;\n"
-    "  return 1.0;\n"
-    "}\n"
-    /* texture combine factors: 0 zero, 1 local, 2 other alpha, 3 local alpha, 4 detail, 5 lod fraction,
-       8 one, 9 1-local, 10 1-other alpha, 11 1-local alpha, 12 1-detail, 13 1-lod fraction */
-    "vec3 tfac(int f, vec4 l, vec4 o) {\n"
-    "  if (f == 0 || f == 4 || f == 5) return vec3(0.0); if (f == 1) return l.rgb; if (f == 2) return vec3(o.a);\n"
-    "  if (f == 3) return vec3(l.a); if (f == 9) return 1.0 - l.rgb; if (f == 10) return vec3(1.0 - o.a);\n"
-    "  if (f == 11) return vec3(1.0 - l.a); return vec3(1.0);\n"
-    "}\n"
-    "float tafac(int f, vec4 l, vec4 o) {\n"
-    "  if (f == 0 || f == 4 || f == 5) return 0.0; if (f == 1 || f == 3) return l.a; if (f == 2) return o.a;\n"
-    "  if (f == 9 || f == 11) return 1.0 - l.a; if (f == 10) return 1.0 - o.a; return 1.0;\n"
-    "}\n"
-    "vec4 tmu(ivec4 m, ivec2 inv, vec4 l, vec4 o) {\n"
-    "  vec3 rgb = comb_rgb(m.x, tfac(m.y, l, o), l.rgb, l.a, o.rgb);\n"
-    "  float al = comb_a(m.z, tafac(m.w, l, o), l.a, o.a);\n"
-    "  if (inv.x != 0) rgb = 1.0 - rgb; if (inv.y != 0) al = 1.0 - al;\n"
-    "  return clamp(vec4(rgb, al), 0.0, 1.0);\n"
-    "}\n"
-    "void main() {\n"
-    "  vec4 t1 = vec4(0.0), t0 = vec4(0.0);\n"
-    "  if (use1 != 0) { float q = q_from != 0 ? v_t1.z : v_oow; t1 = texture2D(tex1, v_t1.xy / q / scale1); }\n"
-    "  if (use0 != 0) { float q = q_from != 0 ? v_t0.z : v_oow; t0 = texture2D(tex0, v_t0.xy / q / scale0); }\n"
-    "  vec4 up = use1 != 0 ? tmu(tc1, tc1_inv, t1, vec4(0.0)) : vec4(0.0);\n"
-    "  vec4 tex = use0 != 0 ? tmu(tc0, tc0_inv, t0, up) : up;\n"
-    "  if (chroma_on != 0 && all(lessThan(abs(tex.rgb - chroma), vec3(0.5 / 255.0)))) discard;\n"
-    "  vec4 iter = v_col;\n"
-    "  vec4 cl = cc.z == 0 ? iter : vec4(0.0);\n"            /* local: iterated or constant (0) */
-    "  vec4 co = cc.w == 0 ? iter : cc.w == 1 ? tex : vec4(0.0);\n"
-    "  float al = ac.z == 0 ? iter.a : 0.0;\n"
-    "  float ao = ac.w == 0 ? iter.a : ac.w == 1 ? tex.a : 0.0;\n"
-    "  vec3 rgb = comb_rgb(cc.x, cfac(cc.y, cl.rgb, al, ao, tex), cl.rgb, al, co.rgb);\n"
-    "  float alpha = comb_a(ac.x, afac(ac.y, al, ao, tex), al, ao);\n"
-    "  if (cc_inv != 0) rgb = 1.0 - rgb; if (ac_inv != 0) alpha = 1.0 - alpha;\n"
-    "  rgb = clamp(rgb, 0.0, 1.0); alpha = clamp(alpha, 0.0, 1.0);\n"
-    "  float w = 1.0 / max(v_oow, 1e-8);\n"
-    "  if (fog_mode != 0) {\n"
-    /* fog table index from w: 64 entries, w(i) = 2^(i/4) * (1 + (i%4)/4) (Glide's table layout) */
-    "    float lw = log2(max(w, 1.0));\n"
-    "    float f = texture2D(fog_tab, vec2(clamp((lw * 4.0 + 0.5) / 64.0, 0.0, 1.0), 0.5)).r;\n"
-    "    if (fog_mode == 1) f = v_fog;\n"
-    "    rgb = mix(rgb, fog_color, f);\n"
-    "  }\n"
-    "  if (alpha_func != 7) {\n"
-    "    float r = alpha_ref; bool pass = true;\n"
-    "    if (alpha_func == 0) pass = false; else if (alpha_func == 1) pass = alpha < r; else if (alpha_func == 2) pass = abs(alpha - r) < 0.5/255.0;\n"
-    "    else if (alpha_func == 3) pass = alpha <= r + 0.5/255.0; else if (alpha_func == 4) pass = alpha > r; else if (alpha_func == 5) pass = abs(alpha - r) >= 0.5/255.0;\n"
-    "    else if (alpha_func == 6) pass = alpha >= r - 0.5/255.0;\n"
-    "    if (!pass) discard;\n"
-    "  }\n"
-    "  gl_FragColor = vec4(rgb, alpha);\n"
-    /* depth: z buffer from vertex z (0..65535), w buffer from log2(w) (monotonic like a float w) */
-    "#if DEPTH\n"
-    "  float d = depth_mode == 2 || depth_mode == 4 ? clamp(log2(max(w, 1.0)) / 20.0, 0.0, 1.0) : clamp(v_z / 65535.0, 0.0, 1.0);\n"
-    "  gl_FragDepth = clamp(d + bias, 0.0, 1.0);\n"
-    "#endif\n"
-    "}\n";
-
-static GLuint compile(GLenum type, const char *src) {
-    GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, NULL);
-    glCompileShader(s);
-    GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char log[2048]; glGetShaderInfoLog(s, sizeof log, NULL, log); fatal("Glide shader: %s", log); }
-    return s;
-}
-enum { A_POS = 0, A_COL = 1, A_T0 = 2, A_T1 = 3, A_FOG = 4 };
-/* Shader variants: the combine modes, texture use, fog mode, alpha test, chroma key and depth mode
-   are compile-time constants of each fragment program (no per-pixel branching on them; no depth
-   writes when the depth buffer is off), compiled on first use and kept. */
-enum { NKEY = 29 };
-typedef struct Variant { int key[NKEY]; GLuint prog; GLint res, scale[2], fog_color, alpha_ref, chroma, bias; } Variant;
-#define MAX_VAR 1024
-static Variant variants[MAX_VAR]; static int nvar;
-static GLuint vs_shader;
-static Variant *variant_for(const int *k) {
-    for (int i = 0; i < nvar; i++) if (!memcmp(variants[i].key, k, sizeof variants[i].key)) return &variants[i];
-    if (nvar == MAX_VAR) fatal("too many Glide shader variants");
-    char hdr[1024];
-    snprintf(hdr, sizeof hdr,
-             "#version 120\n#define DEPTH %d\n"
-             "const ivec4 cc = ivec4(%d, %d, %d, %d); const int cc_inv = %d;\n"
-             "const ivec4 ac = ivec4(%d, %d, %d, %d); const int ac_inv = %d;\n"
-             "const ivec4 tc0 = ivec4(%d, %d, %d, %d); const ivec2 tc0_inv = ivec2(%d, %d);\n"
-             "const ivec4 tc1 = ivec4(%d, %d, %d, %d); const ivec2 tc1_inv = ivec2(%d, %d);\n"
-             "const int use0 = %d; const int use1 = %d; const int q_from = %d; const int fog_mode = %d;\n"
-             "const int alpha_func = %d; const int chroma_on = %d; const int depth_mode = %d;\n",
-             k[28] != 0, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9],
-             k[10], k[11], k[12], k[13], k[14], k[15], k[16], k[17], k[18], k[19], k[20], k[21],
-             k[22], k[23], k[24], k[25], k[26], k[27], k[28]);
-    size_t n = strlen(hdr) + strlen(FS) + 1;
-    char *src = malloc(n); snprintf(src, n, "%s%s", hdr, FS);
-    Variant *v = &variants[nvar];
-    GLuint p = glCreateProgram();
-    glAttachShader(p, vs_shader);
-    GLuint f = compile(GL_FRAGMENT_SHADER, src);
-    free(src);
-    glAttachShader(p, f);
-    glBindAttribLocation(p, A_POS, "a_pos"); glBindAttribLocation(p, A_COL, "a_col");
-    glBindAttribLocation(p, A_T0, "a_t0"); glBindAttribLocation(p, A_T1, "a_t1"); glBindAttribLocation(p, A_FOG, "a_fog");
-    glLinkProgram(p);
-    GLint ok; glGetProgramiv(p, GL_LINK_STATUS, &ok);
-    if (!ok) { char log[2048]; glGetProgramInfoLog(p, sizeof log, NULL, log); fatal("Glide program: %s", log); }
-    glDeleteShader(f);
-    glUseProgram(p);
-    glUniform1i(glGetUniformLocation(p, "tex0"), 0); glUniform1i(glGetUniformLocation(p, "tex1"), 1);
-    glUniform1i(glGetUniformLocation(p, "fog_tab"), 2);
-    memcpy(v->key, k, sizeof v->key); v->prog = p;
-    v->res = glGetUniformLocation(p, "res"); v->scale[0] = glGetUniformLocation(p, "scale0"); v->scale[1] = glGetUniformLocation(p, "scale1");
-    v->fog_color = glGetUniformLocation(p, "fog_color"); v->alpha_ref = glGetUniformLocation(p, "alpha_ref");
-    v->chroma = glGetUniformLocation(p, "chroma"); v->bias = glGetUniformLocation(p, "bias");
-    nvar++;
-    if (nvar % 16 == 0) LOG("Glide: %d shader variants", nvar);
-    return v;
-}
+static bool prog;   /* backend set up */
 static void gl_setup(void) {
     if (prog) return;
-    glide_gl_attach();
+    rb_attach();
     gl_ready = true;
-    vs_shader = compile(GL_VERTEX_SHADER, VS);
-    prog = 1;   /* marks the setup as done; programs are the variants */
-    glGenTextures(1, &fog_tex);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, fog_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 64, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, fog_table);
-    glActiveTexture(GL_TEXTURE0);
-    glDisable(GL_CULL_FACE); glDisable(GL_LIGHTING);
-    LOG("Glide: GL program ready");
+    prog = true;
+    rb_fog_table(fog_table);
 }
 
 /* ---------------- render state upload ---------------- */
-static int fbw, fbh;
-static void apply_blend(void);
+static uint32_t blend_state[4] = {4, 0, 4, 0};
 static void apply_state(void) {
-    int gw, gh;
-    glide_gl_target(&fbw, &fbh, &gw, &gh);
-    glViewport(0, 0, fbw, fbh);
+    RbState s;
+    memset(&s, 0, sizeof s);
     bool use[2];
     for (int t = 0; t < 2; t++) use[t] = bound[t] && off_st[t] >= 0;
-    int k[NKEY] = {cc.func, cc.factor, cc.local, cc.other, cc.invert, ac.func, ac.factor, ac.local, ac.other, ac.invert};
+    int *k = s.key;
+    k[0] = cc.func; k[1] = cc.factor; k[2] = cc.local; k[3] = cc.other; k[4] = cc.invert;
+    k[5] = ac.func; k[6] = ac.factor; k[7] = ac.local; k[8] = ac.other; k[9] = ac.invert;
     if (use[0]) { k[10] = tc[0].rgb_func; k[11] = tc[0].rgb_factor; k[12] = tc[0].a_func; k[13] = tc[0].a_factor; k[14] = tc[0].rgb_inv; k[15] = tc[0].a_inv; }
     if (use[1]) { k[16] = tc[1].rgb_func; k[17] = tc[1].rgb_factor; k[18] = tc[1].a_func; k[19] = tc[1].a_factor; k[20] = tc[1].rgb_inv; k[21] = tc[1].a_inv; }
     k[22] = use[0]; k[23] = use[1]; k[24] = off_q_tmu[0] >= 0; k[25] = fog_mode & 0xff;
     k[26] = alpha_test_func; k[27] = chroma_on != 0; k[28] = depth_mode;
-    Variant *var = variant_for(k);
     if (fog_mode & 0xff) frame_fog = true;
-    glUseProgram(var->prog);
-    glUniform2f(var->res, win_w, win_h);
-    /* clip window in game pixels (origin as set at window open) -> scaled scissor */
-    double kx = (double)fbw / win_w, ky = (double)fbh / win_h;
-    int x0 = clip[0], y0 = clip[1], x1 = clip[2], y1 = clip[3];
-    int sy0 = origin_lower ? y0 : win_h - y1;
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(lround(x0 * kx), lround(sy0 * ky), lround((x1 - x0) * kx), lround((y1 - y0) * ky));
+    s.res[0] = win_w; s.res[1] = win_h;
+    /* clip window: Glide coordinates (origin as set at window open) -> top-left */
+    s.clip[0] = clip[0]; s.clip[2] = clip[2];
+    s.clip[1] = origin_lower ? win_h - clip[3] : clip[1];
+    s.clip[3] = origin_lower ? win_h - clip[1] : clip[3];
     for (int t = 0; t < 2; t++) {
         GTex *x = bound[t];
         if (!use[t]) continue;
-        glActiveTexture(GL_TEXTURE0 + t);
-        glBindTexture(GL_TEXTURE_2D, x->id);
-        bool mip = mip_mode[t] != 0 && x->small_log2 < x->large_log2;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt_mag[t] ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                        mip ? (filt_min[t] ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST) : (filt_min[t] ? GL_LINEAR : GL_NEAREST));
-        static const GLint wrap[3] = {GL_REPEAT, GL_CLAMP_TO_EDGE, GL_MIRRORED_REPEAT};
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap[clamp_s[t] % 3]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap[clamp_t[t] % 3]);
+        RbTexUnit *u = &s.t[t];
+        u->tex = x->id;
+        u->mip = mip_mode[t] != 0 && x->small_log2 < x->large_log2;
+        u->min_linear = filt_min[t]; u->mag_linear = filt_mag[t];
+        u->wrap_s = clamp_s[t]; u->wrap_t = clamp_t[t];
         /* s,t span 0..256 over the larger side; the smaller side spans 256 / aspect */
-        float ss = 256.0f, st = 256.0f;
-        if (x->aspect_log2 > 0) st = 256.0f / (1 << x->aspect_log2);
-        if (x->aspect_log2 < 0) ss = 256.0f / (1 << -x->aspect_log2);
-        glUniform2f(var->scale[t], ss, st);
+        u->scale[0] = 256.0f; u->scale[1] = 256.0f;
+        if (x->aspect_log2 > 0) u->scale[1] = 256.0f / (1 << x->aspect_log2);
+        if (x->aspect_log2 < 0) u->scale[0] = 256.0f / (1 << -x->aspect_log2);
     }
-    glActiveTexture(GL_TEXTURE0);
-    glUniform3f(var->fog_color, ((fog_color >> 16) & 255) / 255.0f, ((fog_color >> 8) & 255) / 255.0f, (fog_color & 255) / 255.0f);   /* ARGB */
-    glUniform1f(var->alpha_ref, alpha_ref);
-    glUniform3f(var->chroma, ((chroma_value >> 16) & 255) / 255.0f, ((chroma_value >> 8) & 255) / 255.0f, (chroma_value & 255) / 255.0f);
-    glUniform1f(var->bias, depth_bias / 65535.0f);
-    if (depth_mode) { glEnable(GL_DEPTH_TEST); glDepthFunc(GL_NEVER + depth_func); }
-    else glDisable(GL_DEPTH_TEST);
-    glDepthMask(depth_mode && depth_mask);
-    glColorMask(color_mask_rgb, color_mask_rgb, color_mask_rgb, color_mask_a);
-    apply_blend();
+    s.fog_color[0] = ((fog_color >> 16) & 255) / 255.0f; s.fog_color[1] = ((fog_color >> 8) & 255) / 255.0f; s.fog_color[2] = (fog_color & 255) / 255.0f;   /* ARGB */
+    s.alpha_ref = alpha_ref;
+    s.chroma[0] = ((chroma_value >> 16) & 255) / 255.0f; s.chroma[1] = ((chroma_value >> 8) & 255) / 255.0f; s.chroma[2] = (chroma_value & 255) / 255.0f;
+    s.bias = depth_bias / 65535.0f;
+    s.depth_mode = depth_mode; s.depth_func = depth_func; s.depth_write = depth_mode && depth_mask;
+    s.mask_rgb = color_mask_rgb; s.mask_a = color_mask_a;
+    memcpy(s.blend, blend_state, sizeof s.blend);
+    rb_set_state(&s);
 }
 
 /* ---------------- vertices ---------------- */
 /* Triangles are batched: vertices go into one array, drawn with a single glDrawArrays when the
    state changes, before anything else touches GL (texture uploads, clears, LFB, swap) or when full. */
-enum { VF = 15, MAXV = 3 * 8192 };      /* pos 4, color 4, t0 3, t1 3, fog 1 */
+enum { VF = RB_VF, MAXV = 3 * 8192 };      /* pos 4, color 4, t0 3, t1 3, fog 1 */
 static float vbuf[MAXV * VF];
-static int nverts; static GLenum batch_prim = GL_TRIANGLES;
+static int nverts; static int batch_prim = RB_TRIANGLES;
 static void flush_batch(void) {
     if (!nverts) return;
-    const GLsizei st = VF * sizeof(float);
-    glEnableVertexAttribArray(A_POS); glVertexAttribPointer(A_POS, 4, GL_FLOAT, GL_FALSE, st, vbuf);
-    glEnableVertexAttribArray(A_COL); glVertexAttribPointer(A_COL, 4, GL_FLOAT, GL_FALSE, st, vbuf + 4);
-    glEnableVertexAttribArray(A_T0); glVertexAttribPointer(A_T0, 3, GL_FLOAT, GL_FALSE, st, vbuf + 8);
-    glEnableVertexAttribArray(A_T1); glVertexAttribPointer(A_T1, 3, GL_FLOAT, GL_FALSE, st, vbuf + 11);
-    glEnableVertexAttribArray(A_FOG); glVertexAttribPointer(A_FOG, 1, GL_FLOAT, GL_FALSE, st, vbuf + 14);
-    glDrawArrays(batch_prim, 0, nverts);
-    glDisableVertexAttribArray(A_POS); glDisableVertexAttribArray(A_COL); glDisableVertexAttribArray(A_T0);
-    glDisableVertexAttribArray(A_T1); glDisableVertexAttribArray(A_FOG);
+    rb_draw(batch_prim, vbuf, nverts);
     nverts = 0;
 }
-static void batch_room(GLenum prim, int n) {
+static void batch_room(int prim, int n) {
     if (batch_prim != prim || nverts + n > MAXV) flush_batch();
     batch_prim = prim;
 }
@@ -399,9 +187,7 @@ static void drawlog_tri(uint32_t v0, uint32_t v1, uint32_t v2) {
         done[nd++] = x->id;
         const char *f = getenv("NFS_DRAWLOG_FILE"); char path[1200];
         uint8_t *px = malloc((size_t)x->w * x->h * 4);
-        glActiveTexture(GL_TEXTURE0 + t); glBindTexture(GL_TEXTURE_2D, x->id);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        glActiveTexture(GL_TEXTURE0);
+        rb_tex_read(x->id, x->w, x->h, px);
         snprintf(path, sizeof path, "%s.tex_%x.ppm", f ? f : "/tmp/nfs_drawlog", x->addr);
         FILE *o = fopen(path, "wb");
         if (o) { fprintf(o, "P6 %d %d 255\n", x->w, x->h * 2);
@@ -424,12 +210,12 @@ K(grDrawTriangle) {
     begin_draw();
     if (drawlog_frame != -1) drawlog_tri(a[0], a[1], a[2]);
     if (culled(a[0], a[1], a[2])) return 0;
-    batch_room(GL_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]);
+    batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]);
     return 0;
 }
-K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; batch_room(GL_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); return 0; }
-K(grDrawLine) { begin_draw(); batch_room(GL_LINES, 2); emit(a[0]); emit(a[1]); return 0; }
-K(grDrawPoint) { begin_draw(); batch_room(GL_POINTS, 1); emit(a[0]); return 0; }
+K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); return 0; }
+K(grDrawLine) { begin_draw(); batch_room(RB_LINES, 2); emit(a[0]); emit(a[1]); return 0; }
+K(grDrawPoint) { begin_draw(); batch_room(RB_POINTS, 1); emit(a[0]); return 0; }
 
 K(grVertexLayout) {   /* (param, offset, mode) */
     int o = a[2] ? (int)a[1] : -1;
@@ -449,20 +235,6 @@ K(grCoordinateSpace) { coord_space = a[0]; if (a[0]) LOG("Glide: clip coordinate
 K(grColorCombine) { SET(cc, ((Comb){a[0], a[1], a[2], a[3], a[4]})); return 0; }
 K(grAlphaCombine) { SET(ac, ((Comb){a[0], a[1], a[2], a[3], a[4]})); return 0; }
 K(grTexCombine) { int t = a[0] & 1; SET(tc[t], ((TexComb){a[1], a[2], a[3], a[4], a[5], a[6]})); return 0; }
-static GLenum blend(uint32_t f, bool src) {
-    switch (f) {
-    case 0: return GL_ZERO; case 1: return GL_SRC_ALPHA; case 2: return src ? GL_DST_COLOR : GL_SRC_COLOR;
-    case 3: return GL_DST_ALPHA; case 4: return GL_ONE; case 5: return GL_ONE_MINUS_SRC_ALPHA;
-    case 6: return src ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR; case 7: return GL_ONE_MINUS_DST_ALPHA;
-    case 0xf: return GL_SRC_ALPHA_SATURATE; default: return GL_ONE;
-    }
-}
-static uint32_t blend_state[4] = {4, 0, 4, 0};
-static void apply_blend(void) {
-    const uint32_t *b = blend_state;
-    if (b[0] == 4 && b[1] == 0 && b[2] == 4 && b[3] == 0) glDisable(GL_BLEND);
-    else { glEnable(GL_BLEND); glBlendFuncSeparate(blend(b[0], true), blend(b[1], false), blend(b[2], true), blend(b[3], false)); }
-}
 K(grAlphaBlendFunction) {   /* (rgb_sf, rgb_df, alpha_sf, alpha_df): kept, applied with the rest of the state */
     if (memcmp(blend_state, a, sizeof blend_state)) { memcpy(blend_state, a, sizeof blend_state); dirty = true; }
     return 0;
@@ -486,9 +258,7 @@ K(grFogColorValue) { SET(fog_color, a[0]); return 0; }
 K(grFogTable) { flush_batch();
     gl_setup();
     memcpy(fog_table, MEM + a[0], 64);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, fog_tex);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE, fog_table);
-    glActiveTexture(GL_TEXTURE0);
+    rb_fog_table(fog_table);
     return 0;
 }
 K(grRenderBuffer) { flush_batch(); render_front = a[0] == 0; return 0; }
@@ -496,7 +266,7 @@ K(grErrorSetCallback) { return 0; }
 K(grSstSelect) { return 0; }
 K(grGlideInit) { return 0; }
 K(grGlideShutdown) { return 0; }
-K(grFinish) { flush_batch(); if (prog) glFinish(); return 0; }
+K(grFinish) { flush_batch(); rb_finish(); return 0; }
 static float gamma_rgb[3] = {1, 1, 1};
 K(guGammaCorrectionRGB) { gamma_rgb[0] = F(a[0]); gamma_rgb[1] = F(a[1]); gamma_rgb[2] = F(a[2]); return 0; }
 
@@ -566,10 +336,8 @@ K(grQueryResolutions) {   /* (template*, output*) */
 K(grBufferClear) { flush_batch();   /* (color ARGB, alpha, depth) */
     begin_draw();
     uint32_t col = a[0];
-    glClearColor(((col >> 16) & 255) / 255.0f, ((col >> 8) & 255) / 255.0f, (col & 255) / 255.0f, (a[1] & 255) / 255.0f);
-    glClearDepth(depth_mode == 2 || depth_mode == 4 ? 1.0 : (a[2] & 0xffff) / 65535.0);
-    glDepthMask(depth_mask);
-    glClear(GL_COLOR_BUFFER_BIT | (depth_mode ? GL_DEPTH_BUFFER_BIT : 0));
+    float rgba[4] = {((col >> 16) & 255) / 255.0f, ((col >> 8) & 255) / 255.0f, (col & 255) / 255.0f, (a[1] & 255) / 255.0f};
+    rb_clear(rgba, depth_mode == 2 || depth_mode == 4 ? 1.0 : (a[2] & 0xffff) / 65535.0, depth_mode != 0, depth_mask);
     return 0;
 }
 /* "in a race" = fogged 3D was drawn within the last second (menus and the garage draw no fog):
@@ -592,9 +360,7 @@ K(grBufferSwap) { flush_batch();
                 LOG("peek %#x = %#x (%d, %g)", ad, v, (int32_t)v, F(v));
             }
     }
-    glUseProgram(0);
-    glDisable(GL_SCISSOR_TEST);
-    glide_gl_present();
+    rb_present();
     dirty = true;
     return 0;
 }
@@ -698,7 +464,7 @@ static GTex *tex_at(int tmu, uint32_t addr, bool create) {
     GTex *t = &texs[ntex++];
     memset(t, 0, sizeof *t);
     t->tmu = tmu; t->addr = addr;
-    glGenTextures(1, &t->id);
+    t->id = rb_tex_new();
     return t;
 }
 /* GrTexInfo: small_lod, large_lod, aspect, format, data */
@@ -711,18 +477,18 @@ K(grTexDownloadMipMap) { flush_batch();   /* (tmu, start, evenOdd, info*) */
     { static uint32_t seen; if (!(seen & (1u << (fmt & 31)))) { seen |= 1u << (fmt & 31); LOG("Glide texture format %#x first used (%dx%d)", fmt, lod_w(large, aspect), lod_h(large, aspect)); } }
     t->small_log2 = small; t->large_log2 = large; t->aspect_log2 = aspect; t->fmt = fmt;
     t->w = lod_w(large, aspect); t->h = lod_h(large, aspect);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->id);
+    rb_tex_alloc(t->id, t->w, t->h, large - small + 1);
     int lv = 0;
     uint8_t *buf = malloc((size_t)t->w * t->h * 4 + 16);
     for (int l = large; l >= small; l--, lv++) {
         int w = lod_w(l, aspect), h = lod_h(l, aspect);
         if (w < 1) w = 1; if (h < 1) h = 1;
         decode(buf, data, w * h, fmt);
-        glTexImage2D(GL_TEXTURE_2D, lv, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+        rb_tex_upload(t->id, lv, 0, w, h, buf);
         data += w * h * bpp_of(fmt);
     }
     free(buf);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, lv - 1);
+    rb_tex_levels(t->id, lv - 1);
     dirty = true;
     return 0;
 }
@@ -733,23 +499,15 @@ K(grTexDownloadMipMapLevelPartial) { flush_batch();   /* (tmu, start, thisLod, l
     if (!t->w || t->large_log2 != large || t->aspect_log2 != aspect || t->fmt != fmt) {
         t->large_log2 = large; t->small_log2 = lod; t->aspect_log2 = aspect; t->fmt = fmt;
         t->w = lod_w(large, aspect); t->h = lod_h(large, aspect);
-        glBindTexture(GL_TEXTURE_2D, t->id);
         /* the whole chain down to the smallest level of this size, so later partial downloads of
            smaller levels land in defined levels (an incomplete texture samples as black) */
-        int lv = 0;
-        for (int l = large; l >= 0; l--, lv++) {
-            int w = lod_w(l, aspect), h = lod_h(l, aspect);
-            if (w < 1) w = 1; if (h < 1) h = 1;
-            glTexImage2D(GL_TEXTURE_2D, lv, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        }
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        rb_tex_alloc(t->id, t->w, t->h, large + 1);
         t->small_log2 = large;
     }
     int level = large - lod;
     if (lod < t->small_log2) {
         t->small_log2 = lod;
-        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+        rb_tex_levels(t->id, level);
     }
     int w = lod_w(lod, aspect), h = lod_h(lod, aspect);
     if (w < 1) w = 1; if (h < 1) h = 1;
@@ -759,8 +517,7 @@ K(grTexDownloadMipMapLevelPartial) { flush_batch();   /* (tmu, start, thisLod, l
     if (rows <= 0) return 0;
     uint8_t *buf = malloc((size_t)w * rows * 4);
     decode(buf, a[7], w * rows, fmt);   /* data points at start_row */
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t->id);
-    glTexSubImage2D(GL_TEXTURE_2D, level, 0, r0, w, rows, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    rb_tex_upload(t->id, level, r0, w, rows, buf);
     free(buf);
     dirty = true;
     return 0;
@@ -798,12 +555,9 @@ static bool lfb_locked_write;
 static uint16_t to565(const uint8_t *p) { return (uint16_t)(((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3)); }
 static void read_fb_to(uint32_t dst, int stride16, int x, int y, int w, int h) {
     /* read the scaled target and sample down to game pixels */
-    int fw, fh, gw, gh; glide_gl_target(&fw, &fh, &gw, &gh);
+    int fw, fh, gw, gh; rb_target(&fw, &fh, &gw, &gh);
     uint8_t *px = malloc((size_t)fw * fh * 4);
-    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
-    glide_gl_invalidate(); glide_gl_attach();
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    rb_read_target(px, &fw, &fh);
     for (int r = 0; r < h; r++)
         for (int col = 0; col < w; col++) {
             int gx = x + col, gy = y + r;
@@ -818,33 +572,7 @@ static void read_fb_to(uint32_t dst, int stride16, int x, int y, int w, int h) {
 static bool blit_rgba_keyed;   /* skip pixels with alpha 0 */
 static void blit_rgba(const uint8_t *img, int x, int y, int w, int h) {
     gl_setup();
-    static GLuint t;
-    if (!t) glGenTextures(1, &t);
-    glUseProgram(0);
-    int fw, fh, gw, gh; glide_gl_target(&fw, &fh, &gw, &gh);
-    glViewport(0, 0, fw, fh);
-    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_ALPHA_TEST); glDisable(GL_FOG);
-    glColorMask(1, 1, 1, 1);
-    glActiveTexture(GL_TEXTURE1); glDisable(GL_TEXTURE_2D); glActiveTexture(GL_TEXTURE0);
-    glEnable(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, t);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
-    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-    if (blit_rgba_keyed) { glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, 0.5f);
-                           glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); }
-    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, win_w, win_h, 0, -1, 1);
-    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
-    float y0 = origin_lower ? win_h - y - h : y, y1 = y0 + h;
-    float ty0 = origin_lower ? 1 : 0, ty1 = origin_lower ? 0 : 1;
-    glBegin(GL_QUADS);
-    glTexCoord2f(0, ty0); glVertex2f(x, y0); glTexCoord2f(1, ty0); glVertex2f(x + w, y0);
-    glTexCoord2f(1, ty1); glVertex2f(x + w, y1); glTexCoord2f(0, ty1); glVertex2f(x, y1);
-    glEnd();
-    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
-    glDisable(GL_TEXTURE_2D);
-    glDisable(GL_ALPHA_TEST);
+    rb_blit(img, x, y, w, h, blit_rgba_keyed, origin_lower, win_w, win_h);
     dirty = true;
 }
 static void lfb_pixels_to_rgba(uint8_t *out, uint32_t src, int stride_bytes, int w, int h, int mode) {
@@ -868,8 +596,7 @@ static void present_front_write(uint32_t buffer) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now - last < 8000000) return;
     last = now;
-    glUseProgram(0); glDisable(GL_SCISSOR_TEST);
-    glide_gl_present();
+    rb_present();
     dirty = true;
 }
 /* GrLfbInfo: size, lfbPtr, strideInBytes, writeMode, origin */
