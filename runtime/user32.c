@@ -91,7 +91,7 @@ static void main_resize_window(void *p) {
 }
 static void main_show(void *p) {
     Win *w = ((WinReq *)p)->w;
-    if (w->sdl) { SDL_ShowWindow(w->sdl); SDL_RaiseWindow(w->sdl); }
+    if (w->sdl) { SDL_ShowWindow(w->sdl); if (!getenv("NFS_INJECT")) SDL_RaiseWindow(w->sdl); }
 }
 static int cursor_count;   /* the game's ShowCursor counter: hidden while < 0 */
 static void main_cursor_show(void *p) { SDL_ShowCursor(); }
@@ -99,6 +99,10 @@ static void main_cursor_hide(void *p) { SDL_HideCursor(); }
 
 void host_video_init(void) {
     t0 = ms_now();
+    if (getenv("NFS_INJECT")) {
+        /* scripted test runs: never take the focus from the app the user is working or playing in */
+        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) fatal("SDL_Init: %s", SDL_GetError());
     /* legacy (compatibility) OpenGL 2.1: the THRASH driver uses the fixed-function pipeline */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
@@ -197,21 +201,37 @@ static void inject(uint64_t ms) {
         {77000, 4, SDL_SCANCODE_LEFT, 1}, {77600, 4, SDL_SCANCODE_LEFT, 0}, {77700, 4, SDL_SCANCODE_RIGHT, 1}, {78300, 4, SDL_SCANCODE_RIGHT, 0},
         {78500, 4, SDL_SCANCODE_LEFT, 1}, {79100, 4, SDL_SCANCODE_LEFT, 0}, {79200, 4, SDL_SCANCODE_RIGHT, 1}, {79800, 4, SDL_SCANCODE_RIGHT, 0},
     };
+    /* NFS_INJECT=3: calibration, relative mouse moves only (xrel/yrel taken from a, b) */
+    static const Step script3[] = {
+        {17000, 6, 0, 0}, {18000, 6, 100, 0}, {19000, 6, 0, 100}, {20000, 6, -50, -50}, {30000, 6, 0, 0},
+    };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
     if (step >= nsc || ms < script[step].at) return;
     SDL_Event e = {0};
     SDL_Window *w = nwins ? wins[0].sdl : NULL;
     SDL_WindowID id = w ? SDL_GetWindowID(w) : 0;
     switch (script[step].kind) {
-    case 0: last_x = script[step].a; last_y = script[step].b; e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.which = INJ_ID; e.motion.x = script[step].a; e.motion.y = script[step].b;
-            e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break;
+    case 0: {
+            /* script positions were taken in a 1125x844-point window (640x480 game image, scale 1.758):
+               map them through the game image's current place in the window (any size, letterboxed) */
+            const double s0 = 1.758;
+            int ww = 1125, wh = 844; if (w) SDL_GetWindowSize(w, &ww, &wh);
+            double k = fmin((double)ww / disp_w, (double)wh / disp_h);
+            double ox = (ww - disp_w * k) / 2, oy = (wh - disp_h * k) / 2;
+            last_x = (float)(ox + script[step].a / s0 * k); last_y = (float)(oy + script[step].b / s0 * k);
+            LOG("inject click target %.0f,%.0f in %dx%d window (game %dx%d)", last_x, last_y, ww, wh, disp_w, disp_h);
+            e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.which = INJ_ID; e.motion.x = last_x; e.motion.y = last_y;
+            e.motion.xrel = 20; e.motion.yrel = 20; SDL_PushEvent(&e); break; }
     case 1: e.type = script[step].a ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP; e.button.windowID = id; e.button.which = INJ_ID;
             e.button.button = SDL_BUTTON_LEFT; e.button.down = script[step].a; e.button.x = last_x; e.button.y = last_y; SDL_PushEvent(&e); break;
     case 2: e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = true; SDL_PushEvent(&e);
             e.type = SDL_EVENT_KEY_UP; e.key.down = false; SDL_PushEvent(&e); break;
     case 3: vpad_press(script[step].a); break;
+    case 6: e.type = SDL_EVENT_MOUSE_MOTION; e.motion.windowID = id; e.motion.which = INJ_ID; e.motion.x = last_x; e.motion.y = last_y;
+            e.motion.xrel = (float)script[step].a; e.motion.yrel = (float)script[step].b; SDL_PushEvent(&e);
+            LOG("inject rel %d,%d", script[step].a, script[step].b); break;
     case 5: vpad_axis(script[step].a, script[step].b); break;
     case 4: e.type = script[step].b ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP; e.key.windowID = id; e.key.scancode = script[step].a; e.key.down = script[step].b; SDL_PushEvent(&e); break;   /* key down (b=1) / up */
     }
@@ -294,6 +314,8 @@ void host_event_loop(void) {
             case SDL_EVENT_GAMEPAD_ADDED: {
                 int i;
                 for (i = 0; i < MAX_PADS && pads[i]; i++) {}
+                /* scripted test runs take only the virtual pad, not the user's real controller */
+                if (inj && !SDL_IsJoystickVirtual(e.gdevice.which)) { LOG("gamepad ignored in a scripted run"); break; }
                 if (i < MAX_PADS && (pads[i] = SDL_OpenGamepad(e.gdevice.which))) {
                     SDL_Joystick *j = SDL_GetGamepadJoystick(pads[i]);
                     char *map = SDL_GetGamepadMapping(pads[i]);
@@ -459,7 +481,7 @@ K(ShowCursor) {
     if (show != shown) { shown = show; SDL_RunOnMainThread(show ? main_cursor_show : main_cursor_hide, NULL, false); }
     return v;
 }
-K(GetCursorPos) { wr32(a[0], mouse_x); wr32(a[0] + 4, mouse_y); return 1; }
+K(GetCursorPos) { static int lg = -1; if (lg < 0) lg = getenv("NFS_MOUSELOG") ? 400 : 0; if (lg > 0) { lg--; LOG("GetCursorPos %d,%d", mouse_x, mouse_y); } wr32(a[0], mouse_x); wr32(a[0] + 4, mouse_y); return 1; }
 /* SetCursorPos (screen = client coordinates here): the game's cursor and the Mac cursor go to the
    same spot, so the next mouse move continues from there instead of jumping back */
 typedef struct Warp { float x, y; } Warp;
@@ -470,6 +492,7 @@ static void main_warp(void *p) {
 }
 K(SetCursorPos) {
     int x = (int32_t)a[0], y = (int32_t)a[1];
+    { static int lg = -1; if (lg < 0) lg = getenv("NFS_MOUSELOG") ? 100 : 0; if (lg > 0) { lg--; LOG("SetCursorPos %d,%d", x, y); } }
     if (x < 0) x = 0; if (y < 0) y = 0; if (x >= disp_w) x = disp_w - 1; if (y >= disp_h) y = disp_h - 1;
     mouse_x = x; mouse_y = y;
     if (nwins && wins[0].sdl && !inj) {
