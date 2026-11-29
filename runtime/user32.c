@@ -134,6 +134,22 @@ static void key_event(SDL_KeyboardEvent *e, bool down) {
     uint32_t l = 1 | ((uint32_t)(m.dik & 0x7f) << 16) | ((m.dik & 0x80) ? 1u << 24 : 0) | (down ? (e->repeat ? 1u << 30 : 0) : 3u << 30);
     bool alt = vk_down[0x12];
     post(wins[0].hwnd, down ? (alt ? WM_SYSKEYDOWN : WM_KEYDOWN) : (alt ? WM_SYSKEYUP : WM_KEYUP), m.vk, l);
+    /* the character, as Windows' TranslateMessage makes it from a key press (typing a player name, prices):
+       the key as the keyboard layout and Shift / Caps Lock give it; Backspace, Tab, Enter and Esc too */
+    if (down && !alt && !(e->mod & SDL_KMOD_CTRL)) {
+        uint32_t ch = 0;
+        switch (e->scancode) {
+        case SDL_SCANCODE_BACKSPACE: ch = 8; break;
+        case SDL_SCANCODE_TAB: ch = 9; break;
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: ch = 13; break;
+        case SDL_SCANCODE_ESCAPE: ch = 27; break;
+        default: {
+            SDL_Keycode k = SDL_GetKeyFromScancode(e->scancode, e->mod & (SDL_KMOD_SHIFT | SDL_KMOD_CAPS), false);
+            if (k >= 32 && k < 127) ch = (uint32_t)k;
+        }
+        }
+        if (ch) post(wins[0].hwnd, WM_CHAR, ch, l);
+    }
 }
 static void mouse_pos(float x, float y) {
     if (!nwins || !wins[0].sdl) return;
@@ -208,8 +224,28 @@ static void inject(uint64_t ms) {
     };
     /* NFS_INJECT=4: full screen on at 8 s, off at 20 s (window/drawable resize checks) */
     static const Step script4[] = { {8000, 7, 0, 0}, {20000, 7, 0, 0}, {40000, 6, 0, 0} };
+    /* NFS_INJECT=6: typing check, "create player" on the profile screen and a typed name */
+    static const Step script6[] = {
+        {18000, 0, 560, 619}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* create player */
+        {21000, 2, SDL_SCANCODE_W, 0}, {21200, 2, SDL_SCANCODE_A, 0}, {21400, 2, SDL_SCANCODE_S, 0}, {21600, 2, SDL_SCANCODE_D, 0},
+        {21800, 2, SDL_SCANCODE_1, 0}, {22000, 2, SDL_SCANCODE_BACKSPACE, 0}, {22200, 2, SDL_SCANCODE_X, 0},
+        {40000, 6, 0, 0},
+    };
+    /* NFS_INJECT=7: remapping check, controls screen, "cameras" binding, then the W key */
+    static const Step script7[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 839, 819}, {22300, 1, 1, 0}, {22500, 1, 0, 0},      /* options... */
+        {24500, 0, 403, 21}, {24800, 1, 1, 0}, {25000, 1, 0, 0},       /* controllers tab */
+        {26500, 0, 458, 608}, {26800, 1, 1, 0}, {27000, 1, 0, 0},      /* "cameras" binding */
+        {27800, 1, 1, 0}, {27900, 1, 0, 0},                                /* second click on it */
+        {29000, 4, SDL_SCANCODE_W, 1}, {29200, 4, SDL_SCANCODE_W, 0},    /* press W */
+        {31000, 0, 458, 584}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* "reset car" binding */
+        {32500, 2, SDL_SCANCODE_RETURN, 0},                              /* Enter */
+        {34000, 4, SDL_SCANCODE_Q, 1}, {34200, 4, SDL_SCANCODE_Q, 0},    /* press Q */
+        {45000, 6, 0, 0},
+    };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
     if (step >= nsc || ms < script[step].at) return;
     SDL_Event e = {0};
@@ -282,10 +318,8 @@ void host_event_loop(void) {
                 break;
             case SDL_EVENT_KEY_DOWN: key_event(&e.key, true); break;
             case SDL_EVENT_KEY_UP: key_event(&e.key, false); break;
-            case SDL_EVENT_TEXT_INPUT:
-                for (const unsigned char *s = (const unsigned char *)e.text.text; *s; s++)
-                    if (*s < 128 && nwins) post(wins[0].hwnd, WM_CHAR, *s, 1);
-                break;
+            /* WM_CHAR comes from key presses (key_event), as on Windows; SDL text input stays off
+               (it would turn on the macOS accent menu for held keys) */
             case SDL_EVENT_MOUSE_MOTION:
                 if (inj && e.motion.which != INJ_ID) break;
                 mouse_pos(e.motion.x, e.motion.y);
@@ -367,7 +401,7 @@ K(RegisterClassA) {
     if (ncls == 32) return 0;
     snprintf(classes[ncls].name, 64, "%s", rd32(p + 36) < 0x10000 ? "#atom" : gstr(rd32(p + 36)));
     classes[ncls].wndproc = rd32(p + 4);
-    TRACE("RegisterClassA %s wndproc=%#x", classes[ncls].name, classes[ncls].wndproc);
+    LOG("RegisterClassA %s wndproc=%#x", classes[ncls].name, classes[ncls].wndproc);
     return 0xc000 + ncls++;
 }
 K(UnregisterClassA) { return 1; }
@@ -511,8 +545,9 @@ K(SetCursorPos) {
 }
 K(ScreenToClient) { return 1; }
 K(ClientToScreen) { return 1; }
-K(GetKeyState) { return vk_down[a[0] & 255] ? 0xff80 : 0; }
-K(GetAsyncKeyState) { return vk_down[a[0] & 255] ? 0x8000 : 0; }
+void inlog(const char *api, int kind, uint32_t caller);
+K(GetKeyState) { inlog("GetKeyState", (int)a[0], rd32(c->r[ESP])); return vk_down[a[0] & 255] ? 0xff80 : 0; }
+K(GetAsyncKeyState) { inlog("GetAsyncKeyState", (int)a[0], rd32(c->r[ESP])); return vk_down[a[0] & 255] ? 0x8000 : 0; }
 K(keybd_event) { return 0; }
 K(GetKeyboardType) { return a[0] == 0 ? 4 : a[0] == 2 ? 12 : 0; }
 K(CharUpperA) {
@@ -521,8 +556,8 @@ K(CharUpperA) {
     return a[0];
 }
 K(MessageBoxA) { LOG("MessageBox [%s]: %s", gstr(a[2]) ?: "", gstr(a[1]) ?: ""); return 1; }
-K(SetWindowsHookExA) { return 0x40001; }
-K(UnhookWindowsHookEx) { return 1; }
+K(SetWindowsHookExA) { LOG("SetWindowsHookExA(type %d, proc %#x, hmod %#x, thread %u) from %#x", (int)a[0], a[1], a[2], a[3], rd32(c->r[ESP])); return 0x40001; }
+K(UnhookWindowsHookEx) { LOG("UnhookWindowsHookEx(%#x) from %#x", a[0], rd32(c->r[ESP])); return 1; }
 K(CallNextHookEx) { return 0; }
 
 K(GetMessageA) {   /* (msg, hwnd, min, max) */
@@ -535,7 +570,7 @@ K(GetMessageA) {   /* (msg, hwnd, min, max) */
     wr32(p + 16, m.time); wr32(p + 20, m.x); wr32(p + 24, m.y);
     return m.msg != WM_QUIT;
 }
-K(TranslateMessage) { return 0; }   /* WM_CHAR comes from SDL text input */
+K(TranslateMessage) { return 0; }   /* WM_CHAR is posted with each key press (key_event) */
 K(DispatchMessageA) {
     uint32_t p = a[0];
     Win *w = win_get(rd32(p));

@@ -1,3 +1,4 @@
+#include <pthread.h>
 /* DirectInput (DINPUT.dll, IDirectInputA / IDirectInputDeviceA/2A): keyboard and mouse. */
 #include "rt.h"
 #include "input.h"
@@ -10,6 +11,7 @@
 enum { DEV_KEYBOARD, DEV_MOUSE, DEV_JOY };
 typedef struct Dev { int kind, pad; bool acquired; uint32_t buffer_size, seen, data_size; int32_t lo[8], hi[8]; } Dev;
 
+void inlog(const char *api, int kind, uint32_t caller);
 static uint32_t vt_di, vt_dev;
 #define JOY_GUID1 0x4e465030u
 
@@ -71,6 +73,7 @@ K(QI_dev) {
 K(GetCapabilities) {
     uint32_t p = a[1];
     Dev *d = dev(a[0]);
+    inlog("GetCapabilities", d->kind, rd32(c->r[ESP]));
     wr32(p + 4, 0x00000001);   /* DIDC_ATTACHED */
     wr32(p + 8, d->kind == DEV_KEYBOARD ? 0x13 : d->kind == DEV_MOUSE ? 0x12 : 0x00010404);
     wr32(p + 12, d->kind == DEV_KEYBOARD ? 0 : d->kind == DEV_MOUSE ? 3 : 6);
@@ -108,6 +111,7 @@ static bool fill_obj(uint32_t p, int k, uint32_t flags) {
 /* our joystick layout is DIJOYSTATE: X=0 Y=4 Z=8 Rx=12 Ry=16 Rz=20, POV 32, buttons 48.. */
 K(EnumObjects) {   /* (this, callback, ref, flags) */
     Dev *d = dev(a[0]);
+    inlog("EnumObjects", d->kind, rd32(c->r[ESP]));
     if (d->kind != DEV_JOY) return COM_OK;
     uint32_t p = host_alloc(316);
     for (int k = 0; k < 21; k++) {
@@ -120,6 +124,7 @@ K(EnumObjects) {   /* (this, callback, ref, flags) */
 }
 K(GetObjectInfo) {   /* (this, pdidoi, dwObj, dwHow): DIPH_BYOFFSET 1, DIPH_BYID 2 */
     Dev *d = dev(a[0]);
+    inlog("GetObjectInfo", d->kind, rd32(c->r[ESP]));
     if (d->kind != DEV_JOY) return 0x80070057u;
     for (int k = 0; k < 21; k++) {
         uint32_t ofs = k < 6 ? 4 * k : k < 20 ? 48 + (k - 6) : 32;
@@ -141,8 +146,27 @@ K(SetProperty) {   /* (this, rguidProp, header): DIPROP_BUFFERSIZE = 1, DIPROP_R
     }
     return COM_OK;
 }
-K(Acquire) { Dev *d = dev(a[0]); if (!d->acquired) d->seen = keyev_count; d->acquired = true; return COM_OK; }
-K(Unacquire) { dev(a[0])->acquired = false; return COM_OK; }
+/* debug: NFS_INLOG=1 logs every 2 s which input calls the game makes, from where, how often */
+void inlog(const char *api, int kind, uint32_t caller) {
+    static int on = -1; if (on < 0) on = getenv("NFS_INLOG") != NULL;
+    if (!on) return;
+    enum { N = 48 };
+    static struct { const char *api; int kind; uint32_t caller, n; } t[N]; static int nt; static uint64_t t0;
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    int i; for (i = 0; i < nt && !(t[i].api == api && t[i].kind == kind && t[i].caller == caller); i++) {}
+    if (i == nt && nt < N) { t[nt].api = api; t[nt].kind = kind; t[nt].caller = caller; t[nt].n = 0; nt++; }
+    if (i < N) t[i].n++;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (!t0) t0 = now;
+    if (now - t0 > 2000000000ull) {
+        for (int k = 0; k < nt; k++) if (t[k].n) LOG("input: %s dev%d from %#x: %u in 2 s", t[k].api, t[k].kind, t[k].caller, t[k].n);
+        for (int k = 0; k < nt; k++) t[k].n = 0;
+        t0 = now;
+    }
+    pthread_mutex_unlock(&m);
+}
+K(Acquire) { Dev *d = dev(a[0]); inlog("Acquire", d->kind, rd32(c->r[ESP])); if (!d->acquired) d->seen = keyev_count; d->acquired = true; return COM_OK; }
+K(Unacquire) { inlog("Unacquire", dev(a[0])->kind, rd32(c->r[ESP])); dev(a[0])->acquired = false; return COM_OK; }
 static int32_t axis(Dev *d, int k, int v, bool trigger) {   /* SDL -32768..32767 (triggers 0..32767) -> range */
     double t = trigger ? v / 32767.0 : (v + 32768) / 65535.0;
     return d->lo[k] + (int32_t)((double)(d->hi[k] - d->lo[k]) * t + 0.5);
@@ -180,6 +204,7 @@ static void joy_state(Dev *d, uint32_t out, uint32_t n) {
 }
 K(GetDeviceState) {   /* (this, cb, data) */
     Dev *d = dev(a[0]);
+    inlog(d->acquired ? "GetDeviceState" : "GetDeviceState(not acquired)", d->kind, rd32(c->r[ESP]));
     if (!d->acquired) return DIERR_NOTACQUIRED;
     if (d->kind == DEV_JOY) { static int lg; if (lg++ < 3) LOG("joystick GetDeviceState from %#x size %u", rd32(c->r[ESP]), a[1]); joy_state(d, a[2], a[1]); return COM_OK; }
     if (d->kind == DEV_KEYBOARD) {
@@ -197,6 +222,7 @@ K(GetDeviceState) {   /* (this, cb, data) */
 }
 K(GetDeviceData) {   /* (this, cbObjectData, rgdod, pdwInOut, flags) */
     Dev *d = dev(a[0]);
+    inlog(d->acquired ? "GetDeviceData" : "GetDeviceData(not acquired)", d->kind, rd32(c->r[ESP]));
     if (!d->acquired) return DIERR_NOTACQUIRED;
     uint32_t want = rd32(a[3]), got = 0, rc = COM_OK;
     if (d->kind != DEV_KEYBOARD) { wr32(a[3], 0); return COM_OK; }
