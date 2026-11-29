@@ -99,7 +99,8 @@ static uint32_t wait_many(CPU *c, uint32_t n, const uint32_t *hs, bool all, uint
     pthread_mutex_unlock(&wl);
     return r;
 }
-K(WaitForSingleObject) { return wait_many(c, 1, &a[0], false, a[1]); }
+static void timelog(const char *api, uint32_t caller);
+K(WaitForSingleObject) { timelog(a[1] ? "WaitForSingleObject(timeout)" : "WaitForSingleObject(0)", rd32(c->r[ESP])); return wait_many(c, 1, &a[0], false, a[1]); }
 K(WaitForMultipleObjectsEx) { return wait_many(c, a[0], (const uint32_t *)(MEM + a[1]), a[2], a[3]); }
 
 K(CreateEventA) {
@@ -245,7 +246,7 @@ K(GetCurrentThreadId) { return cur_tid(c); }
 K(GetCurrentProcess) { return 0xffffffffu; }
 K(GetCurrentProcessId) { return 0x42; }
 K(DuplicateHandle) { if (a[3]) wr32(a[3], a[1]); return 1; }
-K(Sleep) { if (a[0]) usleep(a[0] * 1000u); else sched_yield(); return 0; }
+K(Sleep) { timelog(a[0] ? "Sleep(n)" : "Sleep(0)", rd32(c->r[ESP])); if (a[0]) usleep(a[0] * 1000u); else sched_yield(); return 0; }
 K(SleepEx) { if (a[0]) usleep(a[0] * 1000u); else sched_yield(); return 0; }
 K(ExitProcess) { LOG("ExitProcess(%u)", a[0]); fflush(stdout); exit(a[0]); }
 K(TerminateProcess) { LOG("TerminateProcess(%u)", a[1]); exit(a[1]); }

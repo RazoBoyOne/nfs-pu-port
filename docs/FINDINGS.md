@@ -229,3 +229,19 @@ On Metal, unlocked, in the scripted race with 7 opponents, every variant measure
 The game thread is at 100%, and frames advance 1–2 of the 128 Hz ticks (1.4 on average, which gives 128 / 1.4 ≈ 91).
 A frame rate that does not move with the speed of the code suggests that the main loop paces itself on the game clock, possibly spinning in its message pump (`0x4b0fa0` → `0x5366e0` and the loop around `0x4152e0`), rather than being limited by the speed of the code.
 Next step: find what the loop waits for between frames.
+
+### Main loop (0x4152e0): how frames relate to ticks
+
+- **Loop 1** (`0x41550f`–`0x415b52`): game-logic steps from `[0x606ac8]` up to the tick count `[0x5e99b8]`.
+- **Loop 2** (`0x415bd4`–`0x415c61`): `0x414ff0`/`0x463c30` steps from `[0x606aa0]` up to `[0x606a9c]`, which is twice the logic counter (`[0x5cc818]`) plus 1.
+- **Render:** `0x4689c0` is skipped (`[0x606aac]`) when no step was due and the game time `[0x6559ec]` (128 Hz ticks of the race) did not change since the last frame. The loop then goes round again through its message pump (`0x4b0fa0` → `0x5366e0`).
+- **So the frame rate cannot exceed 128 FPS**, and each frame shows the newest tick.
+- **Measured (unlocked, Metal):**
+  - frames advance 1 tick (~55%) or 2 ticks (~45%), so 91 FPS: a frame costs about 10–11 ms of the game thread;
+  - the only `Sleep` calls come from the sound code (`0x58f8b5`, 100/s, another thread);
+  - nothing in the game thread sleeps or waits;
+  - for 120 FPS a frame has to fit in about 8 ms, about 25–30% less CPU per frame.
+- **Tried without a measurable change:** `-O3 -mcpu=native`, `restrict`, the dispatch cache. The cost is spread over hundreds of game functions, so the remaining levers are in the translator:
+  - registers kept in locals;
+  - flag liveness;
+  - cheaper stack and memory helpers.
