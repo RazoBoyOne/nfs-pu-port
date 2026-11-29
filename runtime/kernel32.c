@@ -662,7 +662,7 @@ K(CreateFileA) {
     if (!strncasecmp(g, "\\\\.\\", 4) || !strncasecmp(g, "COM", 3)) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     char p[2048]; host_path(g, p, sizeof p);
     /* NFS_SKIP_MOVIES=1 (and scripted runs, whose timing assumes it): the intro movies are "missing", the game skips them */
-    if ((getenv("NFS_SKIP_MOVIES") || getenv("NFS_INJECT")) && (strcasestr(p, "/movies/EArts-av") || strcasestr(p, "/movies/inPC-av"))) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
+    if ((getenv("NFS_SKIP_MOVIES") || (getenv("NFS_INJECT") && !getenv("NFS_MOVIES"))) && (strcasestr(p, "/movies/EArts-av") || strcasestr(p, "/movies/inPC-av"))) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     /* debug: NFS_HIDE_SAVES=1 makes existing saves invisible (nothing is deleted; writes are refused) */
     if (getenv("NFS_HIDE_SAVES") && strcasestr(p, "/SaveData/")) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     int fl = (a[1] & 0x40000000) ? ((a[1] & 0x80000000) ? O_RDWR : O_WRONLY) : O_RDONLY;

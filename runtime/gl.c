@@ -120,7 +120,8 @@ static void hud_text(float x, float y, float px, const char *t) {
     }
     glEnd();
 }
-static void hud_draw(int ww, int wh, float frame_ms) {
+/* shared with the Metal backend: frame-time history, debug logs, and the HUD panel bitmap */
+void hud_update(float frame_ms) {
     static bool inited;
     if (!inited) {   /* once, whatever Cmd+J did before the first frame */
         inited = true;
@@ -139,16 +140,23 @@ static void hud_draw(int ww, int wh, float frame_ms) {
             mx = 0; hitches = 0;
         }
     }
-    if (!hud_on) return;
+}
+const uint8_t *hud_panel(int ww, int wh, int gw, int gh, int fw, int fh, const char *pipeline, int *x, int *y, int *w, int *h) {
+    if (hud_on <= 0) return NULL;
     int n = ft_pos < 240 ? ft_pos : 240;
     float avg = 0;
     for (int i = 0; i < n; i++) avg += ft_hist[(ft_pos - 1 - i + 240) % 240];
     avg = n ? avg / n : 0;
-    static const char *drv = (const char *)1; if (drv == (const char *)1) drv = getenv("NFS_DRIVER");
     const uint8_t *hud_bitmap(int, int, const float *, int, int, int, float, int, int, int, int, const char *, int *, int *, int *, int *);
+    return hud_bitmap(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, gw, gh, fw, fh, pipeline, x, y, w, h);
+}
+static void hud_draw(int ww, int wh, float frame_ms) {
+    hud_update(frame_ms);
+    static const char *drv = (const char *)1; if (drv == (const char *)1) drv = getenv("NFS_DRIVER");
     int x, y, w, h;
-    const uint8_t *px = hud_bitmap(ww, wh, ft_hist, n, ft_pos % 240, 240, avg, game_w, game_h, fbo_w, fbo_h,
-                                   drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL", &x, &y, &w, &h);
+    const uint8_t *px = hud_panel(ww, wh, game_w, game_h, fbo_w, fbo_h,
+                                  drv && !strcasecmp(drv, "opengl") ? "THRASH OpenGL" : "Glide 3 → OpenGL", &x, &y, &w, &h);
+    if (!px) return;
     /* the panel bitmap (premultiplied, top row first) over the window image */
     static GLuint tex;
     glPushAttrib(GL_ALL_ATTRIB_BITS);
@@ -181,8 +189,23 @@ static void hud_draw(int ww, int wh, float frame_ms) {
     glPopAttrib();
 }
 extern volatile float stat_cpu, stat_gpu, stat_game_w, stat_sys_w;
+static void LOG_FPS(double f);
+void present_count_fps(void) {
+    static __thread uint64_t t0; static __thread int n;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!t0) t0 = now;
+    if (++n, now - t0 > 5000000000ull) { TRACE("fps %.1f", n * 1e9 / (now - t0)); LOG_FPS(n * 1e9 / (now - t0)); t0 = now; n = 0; }
+}
 static void LOG_FPS(double f) { static int on = -1; if (on < 0) on = getenv("NFS_FPS") != NULL; if (on) LOG("fps %.1f cpu %.0f%% gpu %.0f%% game %.1f W mac %.1f W", f, stat_cpu, stat_gpu, stat_game_w, stat_sys_w); }
 static void texstat_dump(void);
+/* the even 60 FPS lock applies now (on by default, only in races with the Glide renderer) */
+bool present_lock60_now(void) {
+    if (lock60 < 0) { const char *e = getenv("NFS_LOCK60"); lock60 = !(e && *e == '0') && vsync_interval(); }
+    bool glide_in_race(void);
+    bool renderer_metal(void);
+    return lock60 && (!(glide_drv_active || renderer_metal()) || glide_in_race());
+}
+int present_vsync(void) { return vsync_interval(); }
 static void present(void) {
     save_frame();
     texstat_dump();
@@ -235,9 +258,7 @@ static void present(void) {
     }
     {   /* even pacing: with the 60 Hz lock, wait refresh/60 vblanks per frame (2 on a 120 Hz display) */
         static int applied = -1;
-        if (lock60 < 0) { const char *e = getenv("NFS_LOCK60"); lock60 = !(e && *e == '0') && vsync_interval(); }
-        bool glide_in_race(void);
-        int want = lock60 && (!glide_drv_active || glide_in_race()) ? 100 : vsync_interval();
+        int want = present_lock60_now() ? 100 : vsync_interval();
         if (want != applied) {
             int iv = want;
             if (want == 100) {
@@ -249,10 +270,7 @@ static void present(void) {
         }
     }
     SDL_GL_SwapWindow(main_sdl_window());
-    static __thread uint64_t t0; static __thread int n;
-    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (!t0) t0 = now;
-    if (++n, now - t0 > 5000000000ull) { TRACE("fps %.1f", n * 1e9 / (now - t0)); LOG_FPS(n * 1e9 / (now - t0)); t0 = now; n = 0; }
+    present_count_fps();
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
     ensure_fbo();   /* follows window resizes and game mode changes */
     glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
@@ -274,14 +292,30 @@ K(wglMakeCurrent) {
 }
 K(wglDeleteContext) { SDL_GLContext x = ctx_get(a[0]); if (x) SDL_GL_DestroyContext(x); return 1; }
 /* debug: NFS_SHOT=<dir> saves every 60th frame as a PPM (back buffer before the swap) */
-static void save_frame(void) {
-    static int frame;
-    static const char *dir = (const char *)1; if (dir == (const char *)1) dir = getenv("NFS_SHOT");
-    static int every = -1, from, step = 1;   /* NFS_SHOT_EVERY (60), NFS_SHOT_FROM (0), NFS_SHOT_STEP pixel subsampling (1) */
+static int shot_frame, shot_step = 1;
+static const char *shot_dir = (const char *)1;
+/* this frame is to be saved (NFS_SHOT); counts frames */
+bool shot_due(void) {
+    static int every = -1, from;   /* NFS_SHOT_EVERY (60), NFS_SHOT_FROM (0), NFS_SHOT_STEP pixel subsampling (1) */
+    if (shot_dir == (const char *)1) shot_dir = getenv("NFS_SHOT");
     if (every < 0) { const char *e = getenv("NFS_SHOT_EVERY"); every = e ? atoi(e) : 60; if (every < 1) every = 60;
-                     e = getenv("NFS_SHOT_FROM"); from = e ? atoi(e) : 0; e = getenv("NFS_SHOT_STEP"); step = e ? atoi(e) : 1; if (step < 1) step = 1; }
-    if (!dir || frame < from || (frame - from) % every) { frame++; return; }
-    frame++;
+                     e = getenv("NFS_SHOT_FROM"); from = e ? atoi(e) : 0; e = getenv("NFS_SHOT_STEP"); shot_step = e ? atoi(e) : 1; if (shot_step < 1) shot_step = 1; }
+    int f = shot_frame++;
+    return shot_dir && f >= from && (f - from) % every == 0;
+}
+/* writes the frame being saved: RGB or RGBA (bpp 3/4), bottom row first */
+void shot_write(const uint8_t *px, int w, int h, int bpp) {
+    int step = shot_step;
+    char path[1100]; snprintf(path, sizeof path, "%s/frame_%05d.ppm", shot_dir, shot_frame - 1);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6 %d %d 255\n", w / step, h / step);
+    for (int y = h - 1, n = 0; y >= 0 && n < h / step; y -= step, n++)
+        for (int x = 0; x < (w / step) * step; x += step) fwrite(px + ((size_t)y * w + x) * bpp, 1, 3, f);
+    fclose(f);
+}
+static void save_frame(void) {
+    if (!shot_due()) return;
     GLint vp[4]; glGetIntegerv(GL_VIEWPORT, vp);
     int w = vp[2], h = vp[3];
     if (w <= 0 || h <= 0) return;
@@ -291,15 +325,7 @@ static void save_frame(void) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
     glReadBuffer(rb);
-    char path[1100]; snprintf(path, sizeof path, "%s/frame_%05d.ppm", dir, frame - 1);
-    FILE *f = fopen(path, "wb");
-    if (f) {
-        fprintf(f, "P6 %d %d 255\n", w / step, h / step);
-        for (int y = h - 1, n = 0; y >= 0 && n < h / step; y -= step, n++)
-            if (step == 1) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);
-            else for (int x = 0; x < (w / step) * step; x += step) fwrite(px + ((size_t)y * w + x) * 3, 1, 3, f);
-        fclose(f);
-    }
+    shot_write(px, w, h, 3);
     free(px);
 }
 K(wglSwapBuffers) { present(); return 1; }

@@ -74,6 +74,7 @@ static void run_on_main(void (*f)(void *), void *p) {
     if (!SDL_RunOnMainThread(f, p, true)) fatal("SDL_RunOnMainThread: %s", SDL_GetError());
 }
 typedef struct WinReq { Win *w; } WinReq;
+bool renderer_metal(void);
 static void main_create_window(void *p) {
     Win *w = ((WinReq *)p)->w;
     int sw = w->w * 2, sh = w->h * 2;
@@ -82,7 +83,7 @@ static void main_create_window(void *p) {
         double k = fmin(dm->w * 0.9 / sw, dm->h * 0.9 / sh);
         sw = (int)(sw * k); sh = (int)(sh * k);
     }
-    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | (renderer_metal() ? SDL_WINDOW_METAL : SDL_WINDOW_OPENGL));
     if (!w->sdl) fatal("SDL_CreateWindow: %s", SDL_GetError());
 }
 static void main_resize_window(void *p) {

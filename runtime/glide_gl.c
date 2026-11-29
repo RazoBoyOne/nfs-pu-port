@@ -1,6 +1,7 @@
 /* OpenGL 2.1 backend of the Glide layer (see rbackend.h): one GLSL program per Glide state, the
    offscreen target and the window are shared with gl.c. */
 #include "rt.h"
+#define RB_IMPL
 #include "rbackend.h"
 #include <SDL3/SDL.h>
 #define GL_SILENCE_DEPRECATION
@@ -200,11 +201,11 @@ static Variant *variant_for(const int *k) {
 }
 
 /* ---------------- target / frames ---------------- */
-void rb_attach(void) { glide_gl_attach(); }
-void rb_invalidate(void) { glide_gl_invalidate(); }
-void rb_target(int *fw, int *fh, int *gw, int *gh) { glide_gl_target(fw, fh, gw, gh); }
-void rb_present(void) { setup(); glUseProgram(0); glDisable(GL_SCISSOR_TEST); glide_gl_present(); }
-void rb_finish(void) { if (ready) glFinish(); }
+static void gl_attach(void) { glide_gl_attach(); }
+static void gl_invalidate(void) { glide_gl_invalidate(); }
+static void gl_target(int *fw, int *fh, int *gw, int *gh) { glide_gl_target(fw, fh, gw, gh); }
+static void gl_present(void) { setup(); glUseProgram(0); glDisable(GL_SCISSOR_TEST); glide_gl_present(); }
+static void gl_finish(void) { if (ready) glFinish(); }
 
 /* ---------------- state ---------------- */
 static GLenum blend(uint32_t f, bool src) {
@@ -222,7 +223,7 @@ static void set_scissor(const int *clip, float win_w, float win_h, int fbw, int 
     glEnable(GL_SCISSOR_TEST);
     glScissor(lround(x0 * kx), lround((win_h - y1) * ky), lround((x1 - x0) * kx), lround((y1 - y0) * ky));
 }
-void rb_set_state(const RbState *s) {
+static void gl_set_state(const RbState *s) {
     setup();
     int fbw, fbh, gw, gh;
     glide_gl_target(&fbw, &fbh, &gw, &gh);
@@ -257,7 +258,7 @@ void rb_set_state(const RbState *s) {
     if (b[0] == 4 && b[1] == 0 && b[2] == 4 && b[3] == 0) glDisable(GL_BLEND);
     else { glEnable(GL_BLEND); glBlendFuncSeparate(blend(b[0], true), blend(b[1], false), blend(b[2], true), blend(b[3], false)); }
 }
-void rb_draw(int prim, const float *v, int n) {
+static void gl_draw(int prim, const float *v, int n) {
     if (!n) return;
     const GLsizei st = RB_VF * sizeof(float);
     glEnableVertexAttribArray(A_POS); glVertexAttribPointer(A_POS, 4, GL_FLOAT, GL_FALSE, st, v);
@@ -269,13 +270,13 @@ void rb_draw(int prim, const float *v, int n) {
     glDisableVertexAttribArray(A_POS); glDisableVertexAttribArray(A_COL); glDisableVertexAttribArray(A_T0);
     glDisableVertexAttribArray(A_T1); glDisableVertexAttribArray(A_FOG);
 }
-void rb_clear(const float c[4], double depth, bool clear_depth, bool depth_write) {
+static void gl_clear(const float c[4], double depth, bool clear_depth, bool depth_write) {
     glClearColor(c[0], c[1], c[2], c[3]);
     glClearDepth(depth);
     glDepthMask(depth_write);
     glClear(GL_COLOR_BUFFER_BIT | (clear_depth ? GL_DEPTH_BUFFER_BIT : 0));
 }
-void rb_fog_table(const uint8_t table[64]) {
+static void gl_fog_table(const uint8_t table[64]) {
     setup();
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, fog_tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE, table);
@@ -283,8 +284,8 @@ void rb_fog_table(const uint8_t table[64]) {
 }
 
 /* ---------------- textures ---------------- */
-int rb_tex_new(void) { setup(); GLuint id; glGenTextures(1, &id); return (int)id; }
-void rb_tex_alloc(int id, int w, int h, int levels) {
+static int gl_tex_new(void) { setup(); GLuint id; glGenTextures(1, &id); return (int)id; }
+static void gl_tex_alloc(int id, int w, int h, int levels) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, id);
     for (int lv = 0; lv < levels; lv++) {
         glTexImage2D(GL_TEXTURE_2D, lv, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -292,15 +293,15 @@ void rb_tex_alloc(int id, int w, int h, int levels) {
     }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
-void rb_tex_upload(int id, int level, int y, int w, int h, const uint8_t *rgba) {
+static void gl_tex_upload(int id, int level, int y, int w, int h, const uint8_t *rgba) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, id);
     glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 }
-void rb_tex_levels(int id, int max_level) {
+static void gl_tex_levels(int id, int max_level) {
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, max_level);
 }
-bool rb_tex_read(int id, int w, int h, uint8_t *rgba) {
+static bool gl_tex_read(int id, int w, int h, uint8_t *rgba) {
     (void)w; (void)h;
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, id);   /* a unit the draws do not use */
     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -309,14 +310,14 @@ bool rb_tex_read(int id, int w, int h, uint8_t *rgba) {
 }
 
 /* ---------------- linear frame buffer ---------------- */
-void rb_read_target(uint8_t *rgba, int *fw, int *fh) {
+static void gl_read_target(uint8_t *rgba, int *fw, int *fh) {
     int gw, gh; glide_gl_target(fw, fh, &gw, &gh);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
     glide_gl_invalidate(); glide_gl_attach();
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, *fw, *fh, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 }
-void rb_blit(const uint8_t *img, int x, int y, int w, int h, bool keyed, bool origin_lower, int win_w, int win_h) {
+static void gl_blit(const uint8_t *img, int x, int y, int w, int h, bool keyed, bool origin_lower, int win_w, int win_h) {
     setup();
     static GLuint t;
     if (!t) glGenTextures(1, &t);
@@ -346,3 +347,6 @@ void rb_blit(const uint8_t *img, int x, int y, int w, int h, bool keyed, bool or
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_ALPHA_TEST);
 }
+
+const RbBackend RB_GL = {"OpenGL", gl_attach, gl_invalidate, gl_target, gl_present, gl_finish, gl_set_state, gl_draw, gl_clear,
+                         gl_fog_table, gl_tex_new, gl_tex_alloc, gl_tex_upload, gl_tex_levels, gl_tex_read, gl_read_target, gl_blit};

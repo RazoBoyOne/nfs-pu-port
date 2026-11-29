@@ -675,4 +675,17 @@ static const Import T[] = {
     S(grTexMaxAddress, 4), S(grTexMinAddress, 4), S(grTexMipMapMode, 12), S(grTexSource, 16), S(grVertexLayout, 12),
     S(guGammaCorrectionRGB, 12),
 };
-void glide_init(void) { register_imports(T, sizeof T / sizeof T[0]); }
+RbBackend RB;
+bool renderer_metal(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = getenv("NFS_RENDERER"), *d = getenv("NFS_DRIVER");
+        m = e && !strcasecmp(e, "metal") && !(d && !strcasecmp(d, "opengl"));
+    }
+    return m;
+}
+void glide_init(void) {
+    RB = renderer_metal() ? RB_METAL : RB_GL;
+    LOG("renderer: %s", RB.name);
+    register_imports(T, sizeof T / sizeof T[0]);
+}

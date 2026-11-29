@@ -1,5 +1,11 @@
 # Metal renderer: design
 
+**Status (2026-11-29):** steps 1–5 are done, and `NFS_RENDERER=metal` selects Metal (`runtime/metal.m`).
+- **Checked.** Menus, garage, race with 7 opponents, cockpit, fog, countdown, intro movie, overlay, 60 FPS lock.
+- **Speed.** Unlocked: 91 FPS steady against 64–87 on OpenGL, but one CPU core is fully busy. With the 60 FPS
+  lock: pacing just as even, slightly less CPU, GPU and power than OpenGL.
+- **Left.** Step 6: Metal as the default after the user has played on it.
+
 Goal: replace the OpenGL 2.1 backend of the Glide renderer with Metal, keeping today's image pixel for pixel.
 macOS has deprecated OpenGL. Metal also gives a little more speed, exact frame pacing, and later MetalFX.
 
