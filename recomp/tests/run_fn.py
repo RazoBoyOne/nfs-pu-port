@@ -1,68 +1,43 @@
-"""Supervisor for difftest_fn.py: restarts after a hang in the reference
-emulator, skipping (and reporting) the function that hung.
-usage: run_fn.py Porsche.exe discovered.json OBJ_DIR trials max_functions [seed] [per_function_timeout_s]"""
-import sys, os, subprocess, json, collections, time
+"""Supervisor for difftest_fn.py: restarts after a hang or crash, recording the function it happened in.
+Every finished function's result is one JSON line in OUT (nothing is lost on a crash):
+  [index, function, [[mode, verdict, detail], ...]]
+usage: run_fn.py EXE discovered.json OBJ_DIR trials max_functions seed timeout_s OUT   (FNSHARD=k/N: every N-th function)"""
+import sys, os, subprocess, json, time
 here = os.path.dirname(os.path.abspath(__file__))
-args = sys.argv[1:6] + [sys.argv[6] if len(sys.argv) > 6 else '99']
-limit = int(sys.argv[7]) if len(sys.argv) > 7 else 60
-shard = os.environ.get('FNSHARD', '')
-prog = os.path.join(os.path.dirname(args[2]), 'fn_progress' + ('_' + shard.replace('/', '_') if shard else '') + '.txt')
-stats, fails, hung, ref_crash, matched = collections.Counter(), {}, [], [], set()
+args, limit, out = sys.argv[1:7], int(sys.argv[7]), sys.argv[8]
+prog, log = out + '.progress', out + '.log'
 start = 0
-while True:
-    env = dict(os.environ, FNSTART=str(start), FNPROGRESS=prog)
-    p = subprocess.Popen([sys.executable, '-u', os.path.join(here, 'difftest_fn.py')] + args, env=env,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    last_progress, last_change, summary, killed = None, time.time(), None, False
-    while p.poll() is None:
-        time.sleep(1)
-        cur = open(prog).read() if os.path.exists(prog) else None
-        if cur != last_progress:
-            last_progress, last_change = cur, time.time()
-        elif time.time() - last_change > limit:
-            p.kill(); p.wait(); killed = True
-            break
-    out = p.stdout.read()
-    for line in out.splitlines():
-        if line.startswith('SUMMARY '):
-            summary = json.loads(line[8:])
-    if summary:
-        stats.update(summary['stats']); fails.update(summary['fails']); matched.update(summary['matched'])
-        break
-    # hung: record and resume after it (partial stats of this chunk are lost but re-counted? no: re-run from the next function)
-    last_progress = open(prog).read() if os.path.exists(prog) else last_progress
-    if not last_progress or len(last_progress.split()) != 4:
-        print("test process failed before any progress; its output:\n" + out[-3000:], flush=True)
-        sys.exit(1)
-    idx, fn, phase, _ = last_progress.split()
-    if killed:
-        hung.append(fn)
-    elif phase == 'ref':
-        # Unicorn itself crashed (a host SIGBUS inside the emulator): this function cannot be checked
-        ref_crash.append(fn)
-        print(f"reference emulator crashed on {fn}", flush=True)
-    else:
-        # the test process died: a host crash in our code or in the reference emulator
-        fails[fn] = f"test process crashed (exit {p.returncode}) while running this function"
-        print(f"process crashed on {fn}", flush=True)
-    # re-run the finished part of this chunk is unnecessary: count only what completes; restart from next index
-    # (stats for functions before the hang in this chunk are recovered by re-running them)
-    start_chunk = start
-    start = int(idx) + 1
-    # recover stats for [start_chunk, idx) by a bounded re-run
-    if int(idx) > start_chunk:
-        env2 = dict(os.environ, FNSTART=str(start_chunk), FNPROGRESS=prog + '.2')
-        q = subprocess.run([sys.executable, '-u', os.path.join(here, 'difftest_fn.py')] + args[:4] + [str(int(idx))] + args[5:],
-                           env=env2, capture_output=True, text=True)
-        for line in q.stdout.splitlines():
-            if line.startswith('SUMMARY '):
-                sm = json.loads(line[8:]); stats.update(sm['stats']); fails.update(sm['fails']); matched.update(sm['matched'])
-    if killed:
-        print(f"reference emulator hung on {fn}; resuming at index {start}", flush=True)
-print(f"functions with >=1 matching trial: {len(matched)}")
-print("trials:", dict(stats))
-print("reference hangs (skipped):", hung)
-print("reference emulator crashes (skipped):", ref_crash)
-for f, why in sorted(fails.items())[:100]:
-    print(f"FAIL {f}: {why}")
-print("RESULT:", "ALL PASS" if not fails else f"{len(fails)} failing functions")
+if os.path.exists(out):      # an interrupted run continues (delete OUT to start over)
+    lines = [l for p in (out, log) if os.path.exists(p) for l in open(p, errors='replace').read().splitlines()]
+    done = {}
+    for l in lines:
+        l = l[2:] if l.startswith('R [') else l
+        try: r = json.loads(l)
+        except ValueError: continue
+        if isinstance(r, list) and len(r) == 3: done[r[0]] = l
+    with open(out + '.tmp', 'w') as o: o.writelines(done[i] + '\n' for i in sorted(done))
+    os.replace(out + '.tmp', out)
+    start = max(done, default=-1) + 1
+with open(out, 'a') as o:
+    while True:
+        if os.path.exists(prog): os.remove(prog)
+        with open(log, 'w') as lf:
+            p = subprocess.Popen([sys.executable, '-u', os.path.join(here, 'difftest_fn.py')] + args, stdout=lf,
+                                 stderr=subprocess.STDOUT, env=dict(os.environ, FNSTART=str(start), FNPROGRESS=prog))
+        last, t, killed = None, time.time(), False
+        while p.poll() is None:
+            time.sleep(0.5)
+            cur = open(prog).read() if os.path.exists(prog) else None
+            if cur != last: last, t = cur, time.time()
+            elif time.time() - t > (limit if cur else 120):
+                p.kill(); p.wait(); killed = True; break
+        text = open(log, errors='replace').read()
+        for line in text.splitlines():
+            if line.startswith('R ['): o.write(line[2:] + '\n')
+        if '\nDONE' in text or text.startswith('DONE'): o.flush(); break
+        cur = open(prog).read().split() if os.path.exists(prog) else []
+        if len(cur) != 4:
+            print('test process failed before any progress:\n' + text[-3000:], flush=True); sys.exit(1)
+        idx, fn, phase, _ = cur
+        o.write(json.dumps([int(idx), fn, [['', ('hang ' if killed else 'crash ') + phase, f'exit {p.returncode} ' + text[-120:]]]]) + '\n'); o.flush()
+        start = int(idx) + 1

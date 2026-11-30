@@ -63,11 +63,11 @@ print(f"x87 forms: {len(forms)}  samples: {sum(len(v) for v in forms.values())} 
 
 work = tempfile.mkdtemp(prefix='difftest87')
 src = ['#include "cpu.h"', '#include <setjmp.h>', '#include <sys/mman.h>',
-       'uint8_t *MEM; static jmp_buf jb;',
+       'static jmp_buf jb; _Thread_local int64_t x87_box[64]; _Thread_local uint32_t x87_box_n, eflags_id;',
        'void guest_abort(CPU *c, uint32_t eip, const char *why) { c->eip_fault = eip; longjmp(jb, 1); }',
        'void rt_cpuid(CPU *c) {} void rt_rdtsc(CPU *c) {}',
        'unsigned t_sizeof_cpu(void) { return sizeof(CPU); }',
-       'uint8_t *t_init(void) { MEM = mmap(0, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return MEM; }']
+       'uint8_t *t_init(void) { void *m = mmap((void *)MEM_FIXED, (1ull << 32) + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0); return m == (void *)MEM_FIXED ? m : 0; }']
 for k, (ins, code, f) in enumerate(lifted):
     src.append(f'static void t_{k}(CPU *c) /* {ins.address:#x}: {ins.mnemonic} {ins.op_str} */\n{code}')
 src.append('typedef void (*tf)(CPU *);')

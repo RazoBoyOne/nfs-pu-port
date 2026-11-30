@@ -21,12 +21,15 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 EXE, DISC, OBJ = sys.argv[1:4]
 TRIALS = int(sys.argv[4]) if len(sys.argv) > 4 else 20
 MAXF = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+FNFPU = int(os.environ.get('FNFPU', '4'))   # values on the FPU stack in odd trials
 SEED = int(sys.argv[6]) if len(sys.argv) > 6 else 99
 rng = random.Random(SEED)
 
 pe = pefile.PE(EXE)
 BASE = pe.OPTIONAL_HEADER.ImageBase
-img = bytearray(pe.get_memory_mapped_image())
+sys.path.insert(0, os.path.join(ROOT, 'recomp'))
+import image   # applies NFS_PATCH_OVERLAY (nfs5.dll's patches), so nfs5.exe is tested as it runs
+img = bytearray(image.mapped_image(pe))
 size = max(s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData) for s in pe.sections)
 img += bytes(size - len(img))
 MAGIC = 0xfeed0000                     # import thunks live here (both sides stop on them)
@@ -40,6 +43,18 @@ CODE_HI = max(BASE + s.VirtualAddress + s.Misc_VirtualSize for s in pe.sections 
 
 disc = json.load(open(DISC))
 funcs = disc['primary']
+
+# The recompiled code keeps no FPU exception flags (status bits 0-7, 15): after `fnstsw ax` the
+# reference's copy is masked to C0-C3 and TOP, so those flags do not hide real differences.
+# FNEXACT=1 compares them.
+import capstone
+FNSTSW_NEXT = set()
+if not os.environ.get('FNEXACT'):
+    _md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    _i = img.find(b'\xdf\xe0')
+    while _i >= 0:
+        FNSTSW_NEXT.add(BASE + _i + 2); _i = img.find(b'\xdf\xe0', _i + 1)
+
 
 SHARD = os.environ.get('FNSHARD')   # 'k/N': this process tests every N-th function starting at k
 lib = os.path.join(OBJ, f"fntest{'_' + SHARD.replace('/', '_') if SHARD else ''}.dylib")
@@ -68,6 +83,8 @@ SENTINEL = 0x0badc0de
 REGS = [UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX,
         UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_ESI, UC_X86_REG_EDI]
 RN = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
+
+TRIG = [BASE + i for i in range(len(img) - 1) if img[i] == 0xd9 and img[i + 1] in (0xfe, 0xff) and CODE_LO <= BASE + i < CODE_HI]
 
 def gdt_entry(base, limit, access, flags):
     return struct.pack('<Q', (limit & 0xffff) | ((base & 0xffffff) << 16) | (access << 40) |
@@ -103,7 +120,23 @@ def new_uc():
         u.emu_stop()
     uc.hook_add(UC_HOOK_CODE, on_code, None, 0, CODE_LO - 1)
     uc.hook_add(UC_HOOK_CODE, on_code, None, CODE_HI, 0xffffffff)
+    # only when the fnstsw itself just ran (the next instruction can also be a jump target)
+    def on_sw(u, addr, sz, _): stop['sw'] = addr + 2
+    def on_after_sw(u, addr, sz, _):
+        if stop.pop('sw', None) == addr: u.reg_write(UC_X86_REG_AX, u.reg_read(UC_X86_REG_AX) & 0x7f00)
+    for a in FNSTSW_NEXT:
+        uc.hook_add(UC_HOOK_CODE, on_sw, None, a - 2, a - 2)
+        uc.hook_add(UC_HOOK_CODE, on_after_sw, None, a, a)
+    # the reference's fsin/fcos of infinity returns infinity (hardware: NaN), and fcos of a negative
+    # NaN loses the sign: such trials prove nothing
+    def on_trig(u, addr, sz, _):
+        top = (u.reg_read(UC_X86_REG_FPSW) >> 11) & 7
+        m, e = u.reg_read(UC_X86_REG_FP0 + top)
+        if e & 0x7fff == 0x7fff and (e >> 15 or not (m << 1) & (2**64 - 1)): stop['trig_inf'] = True
+    for a in TRIG:
+        uc.hook_add(UC_HOOK_CODE, on_trig, None, a, a)
     def on_write(u, access, addr, sz, val, _):
+        if addr + sz > 1 << 32: stop['wrap'] = True
         dirty.add(addr >> 12); dirty.add((addr + sz - 1) >> 12)
         stop['writes'] = stop.get('writes', 0) + 1
         if stop['writes'] > 300_000:        # e.g. rep stos with a garbage count
@@ -111,6 +144,7 @@ def new_uc():
             u.emu_stop()
     uc.hook_add(UC_HOOK_MEM_WRITE, on_write)
     def on_read(u, access, addr, sz, val, _):
+        if addr + sz > 1 << 32: stop['wrap'] = True
         stop['reads'] = stop.get('reads', 0) + 1
         if stop['reads'] > 1_500_000:       # e.g. repne scas with a garbage count (count= does not cut it)
             stop['limit'] = True
@@ -129,29 +163,44 @@ def rand_dword(k=None):
     if k == 6: return rng.getrandbits(32)
     return rng.randrange(0, 256)
 
-_pool = []
-def make_buf():
-    if len(_pool) < 12:
+def _fill_pool():
+    """12 fixed buffers, the same for every shard, order and restart (inputs depend only on SEED and the function)"""
+    rng.seed(SEED)
+    for _ in range(12):
         words = [rand_dword() for _ in range(SCRATCH_SZ // 4)]
         _pool.append(struct.pack(f'<{len(words)}I', *words))
-        return _pool[-1]
-    return rng.choice(_pool)
+_pool = []
+_fill_pool()
+def make_buf(): return rng.choice(_pool)
 
-def setup_ours(regs, scratch, stack):
+def setup_ours(regs, scratch, stack, fpu=()):
     T.t_reset()
     ctypes.memmove(MEMP + BASE, bytes(img), len(img))
     ctypes.memmove(MEMP + SCRATCH, scratch, SCRATCH_SZ)
     ctypes.memmove(MEMP + STACK, stack, STACK_SZ)
     c = CPU(); c.r[:] = regs; c.cw = 0x27f; c.tagempty = 0xff; c.fs_base = TEB
+    for i, v in enumerate(fpu):
+        p = 8 - len(fpu) + i; c.st[p] = v; c.tagempty &= ~(1 << p)
+    c.top = (8 - len(fpu)) & 7
     return c
 
-def run_ref(entry, regs, scratch, stack):
+def to80(v):
+    if v == 0: return (0, 0)
+    m, e = math.frexp(abs(v))
+    return (int(math.ldexp(m, 64)), (0x8000 if v < 0 else 0) | (e + 16382))
+
+def run_ref(entry, regs, scratch, stack, fpu=()):
     new_uc()
     stop.clear(); dirty.clear()
     uc.mem_write(SCRATCH, scratch); uc.mem_write(STACK, stack)
     for i, r in enumerate(REGS): uc.reg_write(r, regs[i])
     uc.reg_write(UC_X86_REG_EFLAGS, 0x202)
     uc.reg_write(UC_X86_REG_FPCW, 0x27f); uc.reg_write(UC_X86_REG_FPSW, 0); uc.reg_write(UC_X86_REG_FPTAG, 0xffff)
+    if fpu:
+        n = len(fpu)
+        uc.reg_write(UC_X86_REG_FPSW, ((8 - n) & 7) << 11)
+        uc.reg_write(UC_X86_REG_FPTAG, 0xffff & ((1 << (2 * (8 - n))) - 1))
+        for i, v in enumerate(fpu): uc.reg_write(UC_X86_REG_FP0 + 8 - n + i, to80(v))
     try:
         uc.emu_start(entry, 0xffffffff, timeout=3_000_000, count=1_000_000)
     except UcError as e:
@@ -200,7 +249,7 @@ def compare(c):
             if bits(rv) != bits(c.st[p]):
                 return f"FPU phys{p} ref={rv!r} ours={c.st[p]!r}"
     regions = writable + [(SCRATCH, SCRATCH_SZ), (STACK, STACK_SZ), (TEB, 0x1000)]
-    regions += [(p << 12, 0x1000) for p in sorted(dirty)]
+    regions += [(p << 12, 0x1000) for p in sorted(dirty) if p < 0x100000]
     for a, sz in regions:
         try:
             ra = uc.mem_read(a, sz)
@@ -236,6 +285,7 @@ def main():
         if fi < start:
             continue
         rng.seed(SEED * 1000003 + entry)      # per-function inputs: reproducible after a restart
+        res = []      # one [mode, verdict, detail] per trial
         for t in range(TRIALS):
             regs = [rand_dword() for _ in range(8)]
             regs[4] = STACK + STACK_SZ - 0x1000 - 4 * 8
@@ -244,44 +294,48 @@ def main():
             struct.pack_into('<I', stack, sp, SENTINEL)
             stack = bytes(stack)
             scratch = make_buf()
-            if os.environ.get("FNTRACE"): print(f"run {entry:#x} t{t} ref", flush=True)
+            # odd trials start with 4 values on the FPU stack (math helpers take arguments there)
+            fpu = [rng.uniform(-50, 50) for _ in range(FNFPU)] if t & 1 else []
+            mode = f'fpu{len(fpu)}'
             if progress: put_progress(progress, f"{fi} {entry:#x} ref {t}")
-            ref, info = run_ref(entry, regs, scratch, stack)
+            ref, info = run_ref(entry, regs, scratch, stack, fpu)
             if ref in ('fault', 'limit'):
                 # nothing to compare against: do not run ours either (a timeout abort deep in a
                 # long run can leave the host process broken)
-                stats[f'ref {ref} (skipped)'] += 1
-                continue
+                res.append([mode, 'ref ' + ref, str(info)]); continue
+            if stop.get('trig_inf'):
+                res.append([mode, 'ref sin(inf/-nan)', '']); continue
+            if stop.get('wrap'):       # an access across the 4 GB end: the port does not wrap it
+                res.append([mode, 'wrap', '']); continue
             if progress: put_progress(progress, f"{fi} {entry:#x} ours {t}")
-            if os.environ.get("FNTRACE"): print(f"   ref={ref} {info} -> ours", flush=True)
-            c = setup_ours(regs, scratch, stack)
-            r = T.t_call(entry, ctypes.byref(c), 3000)
-            code = RCODE[r]
+            c = setup_ours(regs, scratch, stack, fpu)
+            code = RCODE[T.t_call(entry, ctypes.byref(c), 3000)]
+            m = T.t_msg().decode()
+            if code == 'cpuid':
+                res.append([mode, 'cpuid', '']); continue
+            if code == 'abort' and m.startswith('unsupported'):
+                res.append([mode, 'unsupported', m]); continue
             if ref == 'returned':
                 if code != 'ok':
-                    fails.setdefault(entry, f"ref returned, ours {code}: {T.t_msg().decode()}"); stats['FAIL'] += 1
-                    continue
+                    res.append([mode, 'FAIL', f"ref returned, ours {code}: {m}"]); continue
                 if c.ret_to != SENTINEL:
-                    fails.setdefault(entry, f"ours returned to {c.ret_to:#x}"); stats['FAIL'] += 1
-                    continue
+                    res.append([mode, 'FAIL', f"ours returned to {c.ret_to:#x}"]); continue
                 kind = 'returned'
-            else:  # ref stopped at an import or wild target
-                tgt = info
-                if code != 'unknown-target' or T.t_msg_eip() != tgt:
-                    fails.setdefault(entry, f"ref stopped at {tgt:#x}, ours {code} {T.t_msg().decode()}"); stats['FAIL'] += 1
-                    continue
-                kind = 'import' if MAGIC <= tgt < MAGIC + 0x10000 else 'wild'
+            else:  # ref stopped at an import or wild target; ours may reach it by a plain return
+                got = c.ret_to if code == 'ok' else T.t_msg_eip() if code == 'unknown-target' else None
+                if got != info:
+                    res.append([mode, 'FAIL', f"ref stopped at {info:#x}, ours {code} {m} {got and hex(got)}"]); continue
+                kind = 'import' if MAGIC <= info < MAGIC + 0x10000 else 'wild'
             d = compare(c)
-            if d == "DEVIATION":
-                stats['documented deviation (FPU value wider than double)'] += 1
-                continue
-            if d:
-                fails.setdefault(entry, f"[{kind}] {d}"); stats['FAIL'] += 1
-                continue
-            stats[f'match ({kind})'] += 1
-            matched_funcs.add(entry)
-        if fi % 5 == 0:
-            print(f"  {fi}/{len(order)} functions, {time.time() - t0:.0f}s, {dict(stats)}", flush=True)
+            if d == 'DEVIATION': res.append([mode, 'wide', ''])
+            elif d: res.append([mode, 'FAIL', f"[{kind}] {d}"])
+            else: res.append([mode, 'match', kind])
+        for m, v, x in res: stats[v] += 1
+        print("R " + json.dumps([fi, f"{entry:#x}", res]), flush=True)
+        if any(v == 'match' for _, v, _ in res): matched_funcs.add(entry)
+        for m, v, x in res:
+            if v == 'FAIL': fails.setdefault(entry, f"{m} {x}")
+    print('DONE', flush=True)
     print(f"functions run: {len(order)}  with >=1 matching trial: {len(matched_funcs)}")
     print("trials:", dict(stats))
     for f, why in sorted(fails.items())[:80]:

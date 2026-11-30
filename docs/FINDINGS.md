@@ -263,3 +263,21 @@ Next step: find what the loop waits for between frames.
 
   Raising the frame rate alone cannot give it.
 - **x87 stack caching (`recomp/x87cache.py`, `X87CACHE=1`):** the stack is kept in locals over straight-line code. It cut the work in the hottest x87 functions by 25–55%, measured with `sample`. The time saved went into the loop's idle wait. It is off by default until the function difftest has checked it. Use: lower CPU and power at 60 FPS.
+
+## Function tests on the real game code (2026-11-30, in progress)
+
+- Earlier function tests ran on `Porsche.exe`; the game runs `nfs5.exe` with nfs5.dll's patches, whose functions sit at
+  other addresses. The harness now tests nfs5.exe as it runs (`run_fn_parallel.sh`).
+- First full run (seed 7, before the fixes below): 8123 of 8322 functions match, 23 differ, 20 differ only with an empty FPU
+  stack, 150 could not be compared, 6 timed out when the run was paused. "Match" = at least one of 4 random trials compared
+  and none differed; not every branch is executed.
+- Translation bugs fixed: `fsin`/`fcos` of a finite number of 2^63 or more must leave it unchanged and set C2; `fxam` (and
+  the tag word) must report a double's subnormals as normal numbers (sent `fmod` to its error path).
+- Accepted differences: registers hold doubles, so `pow` differs after about 13 digits, and single-precision mode has
+  float's exponent range (results below ~1e-38 or above ~3e38 differ: 0x5b1070, 0x5b0730). FPU exception flags are not kept.
+- Reference (Unicorn) errors: sin/cos of infinity, the sign of cos(-NaN), fnsave's reserved fields.
+- Not settled: that the Pentium FDIV workaround (0x5a58a0, 46 call sites) never runs (its flag 0x6afc88 read 0 once, in the
+  menu), the CRT helpers at 0x5a582b/0x5a6d18/0x5aa7a5, the empty-FPU-stack group, the 150 functions not compared, and four
+  `pushfd` samples of the instruction test (0x574c00, 0x574c07, 0x574c12, 0x59a281).
+- The instruction tests had not compiled since the fixed memory address (567a7c7); repaired. x87: all pass.
+- Second full run (seed 21, fixed build `build/obj_nfs5_trig`): stopped at 872 of 8322; `build/resume_fn.sh` continues it.

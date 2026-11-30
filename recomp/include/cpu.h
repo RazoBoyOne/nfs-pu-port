@@ -218,6 +218,11 @@ static inline void fcompare(CPU *c, double a, double b) {
 static inline void fcomi(CPU *c, double a, double b) {
     set_flags_explicit(c, a > b ? 0 : a < b ? F_CF : a == b ? F_ZF : (F_ZF | F_PF | F_CF));
 }
+/* fsin/fcos: a finite operand of 2^63 or more is out of range: it stays as it is and C2 is set
+   (the game's sin/cos helpers then return the angle itself); infinity gives NaN as on hardware */
+#define X87_TRIG(name, fn) static inline double name(CPU *c, double v) { \
+    if (__builtin_expect(fabs(v) >= 9223372036854775808.0 && !isinf(v), 0)) { c->cc |= FC2; return v; } \
+    c->cc &= ~FC2; return funary(FNEAR(fn(v)), v); }
 static inline double xmm_d(CPU *c, int r) { double d; memcpy(&d, &c->xmm[r][0], 8); return d; }
 static inline float xmm_f(CPU *c, int r) { float f; memcpy(&f, &c->xmm[r][0], 4); return f; }
 static inline uint16_t fstsw(CPU *c) { return (uint16_t)((c->cc & FCC) | ((c->top & 7) << 11)); }
@@ -257,6 +262,8 @@ static inline double fild64(int64_t v) {
 static inline double unbox(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? (double)x87_unbox(v) : v; }
 static inline int64_t fist64x(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? x87_unbox(v) : fist64(v); }
 static inline int64_t fistt64x(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? x87_unbox(v) : fistt64(v); }
+X87_TRIG(x87_sin, sin)
+X87_TRIG(x87_cos, cos)
 static inline double rdf32(uint32_t a) { float f; memcpy(&f, MEM + a, 4); return f; }
 static inline double rdf64(uint32_t a) { double d; memcpy(&d, MEM + a, 8); return d; }
 static inline void wrf32(uint32_t a, double v) { float f = (float)unbox(v); memcpy(MEM + a, &f, 4); }
@@ -289,7 +296,7 @@ static inline uint16_t ftagword(CPU *c) {
         uint32_t k;
         if (c->tagempty & (1u << p)) k = 3;
         else if (c->st[p] == 0) k = 1;
-        else if (!isfinite(c->st[p]) || fpclassify(c->st[p]) == FP_SUBNORMAL) k = 2;
+        else if (!isfinite(c->st[p])) k = 2;   /* subnormal doubles are normal in an 80-bit register */
         else k = 0;
         t |= (uint16_t)(k << (2 * p));
     }
@@ -322,8 +329,7 @@ static inline void fxam(CPU *c) {
     else if (isnan(v)) r = FC0;
     else if (isinf(v)) r = FC2 | FC0;
     else if (v == 0) r = FC3;
-    else if (fpclassify(v) == FP_SUBNORMAL) r = FC3 | FC2;
-    else r = FC2;
+    else r = FC2;   /* a double's subnormals are normal numbers in an 80-bit register */
     if (signbit(v)) r |= FC1;
     c->cc = (c->cc & ~FCC) | r;
 }

@@ -561,8 +561,8 @@ def lift_x87(ins):
         elif modrm == 0xfa: E.append("ST(0) = fpr(c, funary(sqrt(ST(0)), ST(0)));")
         elif modrm == 0xfc: E.append("ST(0) = funary(nearbyint(ST(0)), ST(0));")
         elif modrm == 0xfd: E.append("{ double r = ldexp(ST(0), (int)fmax(fmin(trunc(ST(1)), 100000.0), -100000.0)); ST(0) = (r != r || isnan(ST(1))) ? x87_nan2(ST(0), ST(1)) : r; }")
-        elif modrm == 0xfe: E.append("ST(0) = funary(FNEAR(sin(ST(0))), ST(0)); c->cc &= ~FC2;")
-        elif modrm == 0xff: E.append("ST(0) = funary(FNEAR(cos(ST(0))), ST(0)); c->cc &= ~FC2;")
+        elif modrm == 0xfe: E.append("ST(0) = x87_sin(c, ST(0));")
+        elif modrm == 0xff: E.append("ST(0) = x87_cos(c, ST(0));")
         else: bad()
     elif op == 0xdb:
         if modrm == 0xe2: pass                       # fnclex: exception flags are not modelled
