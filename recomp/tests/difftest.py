@@ -84,7 +84,7 @@ for k, (ins, code) in enumerate(lifted):
     src.append(f'static void t_{k}(CPU *c) /* {ins.address:#x}: {ins.mnemonic} {ins.op_str} */\n{code}')
 src.append('typedef void (*tf)(CPU *);')
 src.append('static const tf T[] = {' + ','.join(f't_{k}' for k in range(len(lifted))) + '};')
-src.append('int t_run(int k, CPU *c) { if (setjmp(jb)) return 1; T[k](c); return 0; }')
+src.append('int t_run(int k, CPU *c) { eflags_id = 0; if (setjmp(jb)) return 1; T[k](c); return 0; }')
 open(os.path.join(work, 't.c'), 'w').write('\n'.join(src))
 lib = os.path.join(work, 't.dylib')
 subprocess.run(['clang', '-O1', '-shared', '-fPIC', '-Wno-unused-variable', '-I', os.path.join(os.path.dirname(HERE), 'include'),

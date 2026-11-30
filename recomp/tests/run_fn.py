@@ -26,7 +26,8 @@ with open(out, 'a') as o:
                                  stderr=subprocess.STDOUT, env=dict(os.environ, FNSTART=str(start), FNPROGRESS=prog))
         last, t, killed = None, time.time(), False
         while p.poll() is None:
-            time.sleep(0.5)
+            t1 = time.time(); time.sleep(0.5)
+            if time.time() - t1 > 5: t = time.time()      # this process was paused (or the Mac slept): not a hang
             cur = open(prog).read() if os.path.exists(prog) else None
             if cur != last: last, t = cur, time.time()
             elif time.time() - t > (limit if cur else 120):
