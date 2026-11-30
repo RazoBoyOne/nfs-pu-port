@@ -151,6 +151,16 @@ LOCKED = {}
 if TAG == 'main' and bytes(img[0x56c540 - BASE:0x56c550 - BASE]) == bytes.fromhex('518b5424088d4424088d4c2400505152'):
     LOCKED[0x56c540] = (0x5322b0, 0x5322c0)
 
+# 0x4152e0 is the race's main loop (called only by 0x4b6a50): while it runs, a race is on (runtime: guest_in_race)
+MARKED = {}
+if LOCKED:
+    MARKED[0x4152e0] = 'guest_in_race'
+
+def marked_function(entry, src):
+    v = MARKED[entry]
+    body = src.replace(f"void {fname(entry)}(", f"static void {fname(entry)}_body(", 1)
+    return f"volatile int {v};\n" + body + f"\nvoid {fname(entry)}(CPU *restrict c) {{ {v} = 1; {fname(entry)}_body(c); {v} = 0; }}"
+
 def locked_function(entry, src):
     enter, leave = LOCKED[entry]
     assert enter in entries and leave in entries
@@ -296,6 +306,7 @@ def emit_function(entry):
     out.append("}")
     stats['instructions emitted'] += len(body)
     src = "\n".join(out)
+    if entry in MARKED: return marked_function(entry, src)
     return locked_function(entry, src) if entry in LOCKED else src
 
 

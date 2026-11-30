@@ -46,7 +46,6 @@ static int chroma_on; static uint32_t chroma_value;
 static int color_mask_rgb = 1, color_mask_a = 1;
 static int clip[4] = {0, 0, 640, 480};
 static int render_front;
-static bool frame_fog;   /* fog used in this frame (race detection, see glide_in_race) */
 
 /* combine units: [0] color, [1] alpha */
 typedef struct Comb { int func, factor, local, other, invert; } Comb;
@@ -90,7 +89,6 @@ static void apply_state(void) {
     if (use[1]) { k[16] = tc[1].rgb_func; k[17] = tc[1].rgb_factor; k[18] = tc[1].a_func; k[19] = tc[1].a_factor; k[20] = tc[1].rgb_inv; k[21] = tc[1].a_inv; }
     k[22] = use[0]; k[23] = use[1]; k[24] = off_q_tmu[0] >= 0; k[25] = fog_mode & 0xff;
     k[26] = alpha_test_func; k[27] = chroma_on != 0; k[28] = depth_mode;
-    if (fog_mode & 0xff) frame_fog = true;
     s.res[0] = win_w; s.res[1] = win_h;
     /* clip window: Glide coordinates (origin as set at window open) -> top-left */
     s.clip[0] = clip[0]; s.clip[2] = clip[2];
@@ -349,17 +347,18 @@ K(grBufferClear) { flush_batch();   /* (color ARGB, alpha, depth) */
     rb_clear(rgba, depth_mode == 2 || depth_mode == 4 ? 1.0 : (a[2] & 0xffff) / 65535.0, depth_mode != 0, depth_mask);
     return 0;
 }
-/* "in a race" = fogged 3D was drawn within the last second (menus and the garage draw no fog):
-   gl.c applies the 60 FPS lock only then */
-static int fogless_frames = 1000;
-bool glide_in_race(void) { return fogless_frames < 60; }
+/* "in a race": the game's race loop is running (set by the generated code around 0x4152e0, gen.py).
+   gl.c applies the 60 FPS lock only then. (It was guessed from fog before: races without fog got no
+   lock, and fog left on kept it in the menus.) */
+__attribute__((weak)) volatile int guest_in_race;
+bool glide_in_race(void) { return guest_in_race; }
 __attribute__((weak)) void cov_frame(int n) { (void)n; }   /* tools/cov: coverage build overrides it */
 K(grBufferSwap) { flush_batch();
     gl_setup();
     swap_count++;
     cov_frame(swap_count);
-    { bool was = glide_in_race(); fogless_frames = frame_fog ? 0 : fogless_frames + 1; frame_fog = false;
-      if (was != glide_in_race()) LOG("race view %s (frame %d)", glide_in_race() ? "on" : "off", swap_count); }
+    { static bool was; bool now = glide_in_race();
+      if (was != now) { was = now; LOG("race view %s (frame %d)", now ? "on" : "off", swap_count); } }
     {   /* debug: NFS_TICKLOG=1 logs every 600 frames how many 128 Hz game ticks each frame advanced */
         static int on = -1; static uint32_t last; static int hist[8], n;
         if (on < 0) on = getenv("NFS_TICKLOG") != NULL;
