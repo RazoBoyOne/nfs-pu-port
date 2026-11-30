@@ -53,14 +53,45 @@ void ret_mismatch(CPU *c, uint32_t expected) __attribute__((noreturn));
 void rt_rdtsc(CPU *c);
 
 /* ---- memory ---- */
-static inline uint8_t  rd8 (uint32_t a) { return MEM[a]; }
-static inline uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, MEM + a, 2); return v; }
-static inline uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, MEM + a, 4); return v; }
-static inline uint64_t rd64(uint32_t a) { uint64_t v; memcpy(&v, MEM + a, 8); return v; }
-static inline void wr8 (uint32_t a, uint8_t v)  { MEM[a] = v; }
-static inline void wr16(uint32_t a, uint16_t v) { memcpy(MEM + a, &v, 2); }
-static inline void wr32(uint32_t a, uint32_t v) { memcpy(MEM + a, &v, 4); }
-static inline void wr64(uint32_t a, uint64_t v) { memcpy(MEM + a, &v, 8); }
+/* plain accesses; the generated code uses them for the stack (ESP-relative), private to its thread */
+static inline uint8_t  rd8p (uint32_t a) { return MEM[a]; }
+static inline uint16_t rd16p(uint32_t a) { uint16_t v; memcpy(&v, MEM + a, 2); return v; }
+static inline uint32_t rd32p(uint32_t a) { uint32_t v; memcpy(&v, MEM + a, 4); return v; }
+static inline uint64_t rd64p(uint32_t a) { uint64_t v; memcpy(&v, MEM + a, 8); return v; }
+static inline void wr8p (uint32_t a, uint8_t v)  { MEM[a] = v; }
+static inline void wr16p(uint32_t a, uint16_t v) { memcpy(MEM + a, &v, 2); }
+static inline void wr32p(uint32_t a, uint32_t v) { memcpy(MEM + a, &v, 4); }
+static inline void wr64p(uint32_t a, uint64_t v) { memcpy(MEM + a, &v, 8); }
+#ifdef GUEST_TSO
+/* x86 memory order on ARM: every load is an acquire (ldapr), every store a release (stlr). These
+   fault when they cross a 16-byte line, so such accesses use a plain access and a barrier. */
+#define TSO_RD(name, T, n) static inline T name(uint32_t a) { T v; \
+    if (__builtin_expect((a & 15) + n <= 16, 1)) { \
+        if (n == 1) { uint32_t w; __asm__ volatile("ldaprb %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
+        if (n == 2) { uint32_t w; __asm__ volatile("ldaprh %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
+        if (n == 4) { uint32_t w; __asm__ volatile("ldapr %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
+        uint64_t w; __asm__ volatile("ldapr %x0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
+    memcpy(&v, MEM + a, n); __asm__ volatile("dmb ishld" ::: "memory"); return v; }
+#define TSO_WR(name, T, n) static inline void name(uint32_t a, T v) { \
+    if (__builtin_expect((a & 15) + n <= 16, 1)) { \
+        if (n == 1) __asm__ volatile("stlrb %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \
+        else if (n == 2) __asm__ volatile("stlrh %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \
+        else if (n == 4) __asm__ volatile("stlr %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \
+        else __asm__ volatile("stlr %x0, [%1]" :: "r"((uint64_t)v), "r"(MEM + a) : "memory"); \
+        return; } \
+    __asm__ volatile("dmb ish" ::: "memory"); memcpy(MEM + a, &v, n); }
+TSO_RD(rd8, uint8_t, 1) TSO_RD(rd16, uint16_t, 2) TSO_RD(rd32, uint32_t, 4) TSO_RD(rd64, uint64_t, 8)
+TSO_WR(wr8, uint8_t, 1) TSO_WR(wr16, uint16_t, 2) TSO_WR(wr32, uint32_t, 4) TSO_WR(wr64, uint64_t, 8)
+#else
+#define rd8 rd8p
+#define rd16 rd16p
+#define rd32 rd32p
+#define rd64 rd64p
+#define wr8 wr8p
+#define wr16 wr16p
+#define wr32 wr32p
+#define wr64 wr64p
+#endif
 
 /* ---- sub-registers ---- */
 static inline uint8_t  get8 (CPU *c, int i) { return i < 4 ? (uint8_t)c->r[i] : (uint8_t)(c->r[i - 4] >> 8); }
@@ -72,10 +103,10 @@ static inline uint16_t get16(CPU *c, int i) { return (uint16_t)c->r[i]; }
 static inline void     set16(CPU *c, int i, uint16_t v) { c->r[i] = (c->r[i] & 0xffff0000u) | v; }
 
 /* ---- stack ---- */
-static inline void push32(CPU *c, uint32_t v) { c->r[ESP] -= 4; wr32(c->r[ESP], v); }
-static inline uint32_t pop32(CPU *c) { uint32_t v = rd32(c->r[ESP]); c->r[ESP] += 4; return v; }
-static inline void push16(CPU *c, uint16_t v) { c->r[ESP] -= 2; wr16(c->r[ESP], v); }
-static inline uint16_t pop16(CPU *c) { uint16_t v = rd16(c->r[ESP]); c->r[ESP] += 2; return v; }
+static inline void push32(CPU *c, uint32_t v) { c->r[ESP] -= 4; wr32p(c->r[ESP], v); }
+static inline uint32_t pop32(CPU *c) { uint32_t v = rd32p(c->r[ESP]); c->r[ESP] += 4; return v; }
+static inline void push16(CPU *c, uint16_t v) { c->r[ESP] -= 2; wr16p(c->r[ESP], v); }
+static inline uint16_t pop16(CPU *c) { uint16_t v = rd16p(c->r[ESP]); c->r[ESP] += 2; return v; }
 
 /* ---- flags ---- */
 static inline uint32_t szmask(uint32_t sz) { return sz == 32 ? 0xffffffffu : (1u << sz) - 1; }
@@ -264,15 +295,25 @@ static inline int64_t fist64x(double v) { return __builtin_expect(v != v, 0) && 
 static inline int64_t fistt64x(double v) { return __builtin_expect(v != v, 0) && x87_boxed(v) ? x87_unbox(v) : fistt64(v); }
 X87_TRIG(x87_sin, sin)
 X87_TRIG(x87_cos, cos)
-static inline double rdf32(uint32_t a) { float f; memcpy(&f, MEM + a, 4); return f; }
-static inline double rdf64(uint32_t a) { double d; memcpy(&d, MEM + a, 8); return d; }
-static inline void wrf32(uint32_t a, double v) { float f = (float)unbox(v); memcpy(MEM + a, &f, 4); }
-static inline void wrf64(uint32_t a, double v) { v = unbox(v); memcpy(MEM + a, &v, 8); }
+#define FMEM(sfx) \
+static inline double rdf32##sfx(uint32_t a) { uint32_t w = rd32##sfx(a); float f; memcpy(&f, &w, 4); return f; } \
+static inline double rdf64##sfx(uint32_t a) { return bitsd(rd64##sfx(a)); } \
+static inline void wrf32##sfx(uint32_t a, double v) { float f = (float)unbox(v); uint32_t w; memcpy(&w, &f, 4); wr32##sfx(a, w); } \
+static inline void wrf64##sfx(uint32_t a, double v) { wr64##sfx(a, dbits(unbox(v))); }
+FMEM(p)
+#ifdef GUEST_TSO
+FMEM()
+#else
+#define rdf32 rdf32p
+#define rdf64 rdf64p
+#define wrf32 wrf32p
+#define wrf64 wrf64p
+#endif
 
 /* 80-bit extended <-> double */
 static inline double rdf80(uint32_t a) {
     uint64_t m; uint16_t se;
-    memcpy(&m, MEM + a, 8); memcpy(&se, MEM + a + 8, 2);
+    m = rd64(a); se = rd16(a + 8);
     int neg = se >> 15, e = se & 0x7fff; double v;
     if (e == 0x7fff) {
         if (m << 1) return bitsd(((uint64_t)neg << 63) | (0x7ffull << 52) | ((m & 0x7fffffffffffffffull) >> 11));
@@ -287,7 +328,7 @@ static inline void wrf80(uint32_t a, double v) {
     if (isnan(v)) { m = 0x8000000000000000ull | ((dbits(v) & 0x000fffffffffffffull) << 11); se |= 0x7fff; }
     else if (isinf(v)) { m = 0x8000000000000000ull; se |= 0x7fff; }
     else if (v != 0) { int e; double f = frexp(fabs(v), &e); m = (uint64_t)ldexp(f, 64); se |= (uint16_t)(e - 1 + 16383); }
-    memcpy(MEM + a, &m, 8); memcpy(MEM + a + 8, &se, 2);
+    wr64(a, m); wr16(a + 8, se);
 }
 /* full tag word (2 bits per physical register) */
 static inline uint16_t ftagword(CPU *c) {

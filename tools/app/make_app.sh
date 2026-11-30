@@ -19,7 +19,7 @@ fi
 APP="build/$NAME.app"
 GAME="$(cd "NFS PU/Need For Speed - Porsche Unleashed" && pwd)"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp build/nfspu "$APP/Contents/MacOS/nfspu"
+cp "${NFSPU_BIN:-build/nfspu}" "$APP/Contents/MacOS/nfspu"
 SDL="$(brew --prefix sdl3)/lib/libSDL3.0.dylib"
 cp "$SDL" "$APP/Contents/Frameworks/"
 install_name_tool -change "$SDL" @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/nfspu"
