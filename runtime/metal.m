@@ -155,6 +155,10 @@ static NSString *const MSL = @
 "fragment float4 fs_tex(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }\n"
 "fragment float4 fs_tex_keyed(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
 "  float4 c = t.sample(s, in.uv); if (c.a <= 0.5) discard_fragment(); return c;\n"
+"}\n"
+/* the present with the brightness setting (glide_gamma) */
+"fragment float4 fs_tex_gamma(QOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &inv [[buffer(0)]]) {\n"
+"  return float4(pow(saturate(t.sample(s, in.uv).rgb), inv.rgb), 1.0);\n"
 "}\n";
 
 typedef struct FU { float fog_color[4], chroma[4], scale0[2], scale1[2], alpha_ref, bias, pad0, pad1; } FU;
@@ -599,13 +603,17 @@ static void mt_present(void) {
             p.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
             p.colorAttachments[0].storeAction = MTLStoreActionStore;
             id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:p];
-            static id<MTLRenderPipelineState> ps_img, ps_hud;
+            static id<MTLRenderPipelineState> ps_img, ps_gamma, ps_hud;
             if (!ps_img) {
                 MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
                 d.vertexFunction = f_vs_quad; d.fragmentFunction = f_tex;
                 d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
                 NSError *err = nil;
                 ps_img = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+                d.fragmentFunction = [lib newFunctionWithName:@"fs_tex_gamma"];
+                ps_gamma = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+                if (!ps_gamma) fatal("Metal gamma pipeline: %s", err.localizedDescription.UTF8String);
+                d.fragmentFunction = f_tex;
                 d.colorAttachments[0].blendingEnabled = YES;   /* the HUD bitmap is premultiplied */
                 d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
                 d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -619,7 +627,10 @@ static void mt_present(void) {
             if (dh > wh) { dh = wh; dw = (int)((long)wh * tgt_w / tgt_h); }
             int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
             enc = e;
-            [e setRenderPipelineState:ps_img];
+            float inv[4] = {1, 1, 1, 1};
+            bool glide_gamma(float inv[3]);
+            if (glide_gamma(inv)) { [e setRenderPipelineState:ps_gamma]; [e setFragmentBytes:inv length:sizeof inv atIndex:0]; }
+            else [e setRenderPipelineState:ps_img];
             [e setViewport:(MTLViewport){0, 0, ww, wh, 0, 1}];
             [e setFragmentTexture:tgt_color atIndex:0];
             [e setFragmentSamplerState:sampler_linear_clamp() atIndex:0];

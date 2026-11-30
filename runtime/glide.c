@@ -268,7 +268,16 @@ K(grGlideInit) { return 0; }
 K(grGlideShutdown) { return 0; }
 K(grFinish) { flush_batch(); rb_finish(); return 0; }
 static float gamma_rgb[3] = {1, 1, 1};
-K(guGammaCorrectionRGB) { gamma_rgb[0] = F(a[0]); gamma_rgb[1] = F(a[1]); gamma_rgb[2] = F(a[2]); return 0; }
+/* the brightness setting: Glide's gamma ramp out = in^(1/gamma), applied to the shown frame by the
+   backends' present. false: no correction */
+bool glide_gamma(float inv[3]) {
+    bool on = false;
+    for (int i = 0; i < 3; i++) { float g = gamma_rgb[i] > 0.05f ? gamma_rgb[i] : 1; inv[i] = 1 / g; if (g < 0.995f || g > 1.005f) on = true; }
+    return on;
+}
+K(guGammaCorrectionRGB) {
+    if (gamma_rgb[0] != F(a[0])) LOG("gamma %g %g %g", F(a[0]), F(a[1]), F(a[2]));
+    gamma_rgb[0] = F(a[0]); gamma_rgb[1] = F(a[1]); gamma_rgb[2] = F(a[2]); return 0; }
 
 /* ---------------- window / buffers ---------------- */
 static int RES[][2] = {{320, 200}, {320, 240}, {400, 256}, {512, 384}, {640, 200}, {640, 350}, {640, 400}, {640, 480},

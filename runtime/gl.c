@@ -213,6 +213,54 @@ bool present_lock60_now(void) {
     return lock60 && (!(glide_drv_active || renderer_metal()) || glide_in_race());
 }
 int present_vsync(void) { return vsync_interval(); }
+/* the brightness setting (glide_gamma) on the window image, before the HUD */
+bool glide_gamma(float inv[3]);
+static void gamma_draw(int ww, int wh, int dx, int dy, int dw, int dh) {
+    float inv[3];
+    if (!glide_drv_active || !glide_gamma(inv)) return;
+    static GLuint prog, tex; static int tw, th; static GLint u_inv;
+    if (!prog) {
+        static const char *fs = "uniform sampler2D t; uniform vec3 inv;\n"
+                                "void main() { gl_FragColor = vec4(pow(texture2D(t, gl_TexCoord[0].st).rgb, inv), 1.0); }\n";
+        GLuint f = glCreateShader(GL_FRAGMENT_SHADER); glShaderSource(f, 1, &fs, NULL); glCompileShader(f);
+        prog = glCreateProgram(); glAttachShader(prog, f); glLinkProgram(prog);
+        GLint ok = 0; glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) { char m[300] = ""; glGetProgramInfoLog(prog, sizeof m, NULL, m); fatal("gamma shader: %s", m); }
+        u_inv = glGetUniformLocation(prog, "inv");
+        glGenTextures(1, &tex);
+    }
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, ww, 0, wh, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_TEXTURE);
+    glActiveTexture(GL_TEXTURE0); glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST);
+    glColorMask(1, 1, 1, 1);
+    glViewport(0, 0, ww, wh);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (tw != dw || th != dh) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, dw, dh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        tw = dw; th = dh;
+    }
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0); glReadBuffer(GL_BACK);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, dx, dy, dw, dh);
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "t"), 0); glUniform3fv(u_inv, 1, inv);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(dx, dy); glTexCoord2f(1, 0); glVertex2f(dx + dw, dy);
+    glTexCoord2f(1, 1); glVertex2f(dx + dw, dy + dh); glTexCoord2f(0, 1); glVertex2f(dx, dy + dh);
+    glEnd();
+    glUseProgram(0);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix();
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, fbo); glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, 0);
+    glPopAttrib();
+}
 static void present(void) {
     save_frame();
     texstat_dump();
@@ -231,6 +279,7 @@ static void present(void) {
     if (dh > wh) { dh = wh; dw = (int)((long)wh * fbo_w / fbo_h); }
     int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
     glBlitFramebufferEXT(0, 0, fbo_w, fbo_h, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    gamma_draw(ww, wh, dx, dy, dw, dh);
     {
         static __thread uint64_t last_present;
         uint64_t tnow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
