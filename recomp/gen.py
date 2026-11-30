@@ -140,6 +140,39 @@ def fxch_reg(i):
     return None
 
 
+# Functions of the game that race with another thread on more than one processor: they run under the
+# game's own (recursive) lock. nfs5.exe only, recognised by the function's first bytes.
+#  0x56c540  next chunk of a data stream (menu movies, sound): reads the chunk's byte count and pointer
+#            unlocked, while the reader thread stores the count, then the pointer, under the stream's
+#            lock: between the two it sees a stale chunk, subtracts the wrong size and searches the ring
+#            forever (the game hangs). Its argument is the stream id record; [record] = stream ('STRM'),
+#            [stream + 4] = critical section; 0x5322b0/0x5322c0(cs) enter/leave it.
+LOCKED = {}
+if TAG == 'main' and bytes(img[0x56c540 - BASE:0x56c550 - BASE]) == bytes.fromhex('518b5424088d4424088d4c2400505152'):
+    LOCKED[0x56c540] = (0x5322b0, 0x5322c0)
+
+def locked_function(entry, src):
+    enter, leave = LOCKED[entry]
+    assert enter in entries and leave in entries
+    body = src.replace(f"void {fname(entry)}(", f"static void {fname(entry)}_body(", 1)
+    call = lambda f: f"push32(c, cs); push32(c, 0u); {fname(f)}(c); c->r[ESP] += 4;"
+    return body + f"""
+void {fname(entry)}(CPU *restrict c) {{
+    uint32_t rec = rd32(c->r[ESP] + 4), stream = rec ? rd32(rec) : 0, cs = 0, r[8];
+    if (stream && rd32(stream) == 0x4d525453u) cs = rd32(stream + 4);
+    if (!cs) {{ {fname(entry)}_body(c); return; }}
+    for (int i = 0; i < 8; i++) r[i] = c->r[i];
+    {call(enter)}
+    for (int i = 0; i < 8; i++) c->r[i] = r[i];
+    {fname(entry)}_body(c);
+    uint32_t to = c->ret_to;
+    for (int i = 0; i < 8; i++) r[i] = c->r[i];
+    {call(leave)}
+    for (int i = 0; i < 8; i++) c->r[i] = r[i];
+    c->ret_to = to;
+}}"""
+
+
 def emit_function(entry):
     body = body_of(entry)
     bset = set(body)
@@ -262,7 +295,8 @@ def emit_function(entry):
     flush()
     out.append("}")
     stats['instructions emitted'] += len(body)
-    return "\n".join(out)
+    src = "\n".join(out)
+    return locked_function(entry, src) if entry in LOCKED else src
 
 
 CHUNK = 120

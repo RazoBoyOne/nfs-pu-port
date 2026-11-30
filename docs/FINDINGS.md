@@ -284,3 +284,16 @@ Next step: find what the loop waits for between frames.
   `pushfd` failures were the test's own: EFLAGS.ID kept from an earlier trial).
 - Not settled: that the Pentium FDIV workaround (0x5a58a0, 46 call sites) never runs (its flag 0x6afc88 read 0 once, in the
   menu), the CRT helpers with an empty FPU stack, 0x5a6d18/0x5aa7a5, and the 106 functions.
+
+## Hang when a menu movie opens: a race in the game's stream code (2026-11-30)
+
+- Seen by the user: new profile, career, quick race, back to the menu: frozen. `sample` of the frozen process: the game thread at
+  100% inside 0x56c540, called from the constructor of a streamed movie (0x4e1eb0).
+- Cause: the reader thread (0x56be40) stores a stream id's byte count `[+8]`, then its chunk pointer `[+0xc]`, under the stream's
+  lock; 0x56c540 reads both without it. Between the two stores it takes a stale chunk, subtracts the wrong size and searches the
+  ring forever. On one processor (2000) this hardly happens. nfs5.ini has SingleProcAffinity=1, and the port does not implement
+  SetProcessAffinityMask: other unlocked code of the game may race too.
+- Fix: gen.py runs 0x56c540 under the stream's own lock (`LOCKED`).
+- Proof: `recomp/tests/race/race.c` runs the game's producer against its consumer. Before: wrong chunk in 4 of 4 runs
+  (after 0.18-1.6 million chunks). With the lock: 5 runs of 3 million chunks, none. Not proven: that the user's hang was this
+  race (the memory of the frozen process was not captured).
