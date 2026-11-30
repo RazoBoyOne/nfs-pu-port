@@ -101,6 +101,9 @@ static bool audio_open(void) {
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
     stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, mix, NULL);
     if (!stream) { LOG("audio: %s", SDL_GetError()); return false; }
+    /* scripted test runs (NFS_INJECT) and NFS_MUTE=1 play silently; the device keeps running, so the
+       game's audio timing is the same */
+    if (getenv("NFS_MUTE") || getenv("NFS_INJECT")) { SDL_SetAudioStreamGain(stream, 0.0f); LOG("audio: muted"); }
     SDL_ResumeAudioStreamDevice(stream);
     return true;
 }

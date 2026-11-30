@@ -9,12 +9,13 @@
 set -e
 cd "$(dirname "$0")/../.."
 STANDALONE=0; METAL=0
-for a in "$@"; do case "$a" in --standalone) STANDALONE=1;; --metal) METAL=1;; esac; done
+for a in "$@"; do case "$a" in --name=*) NAMEOPT="${a#--name=}";; --standalone) STANDALONE=1;; --metal) METAL=1;; esac; done
 NAME="NFS Porsche"; ID=local.nfspu.native; ENV=""
 if [ $METAL = 1 ]; then
   NAME="NFS Porsche (Metal)"; ID=local.nfspu.native.metal
   ENV="<key>LSEnvironment</key><dict><key>NFS_RENDERER</key><string>metal</string></dict>"
 fi
+[ -n "$NAMEOPT" ] && NAME="$NAMEOPT"     # --name=...: another bundle name, the usual one is left alone
 APP="build/$NAME.app"
 GAME="$(cd "NFS PU/Need For Speed - Porsche Unleashed" && pwd)"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"

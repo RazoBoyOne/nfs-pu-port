@@ -53,7 +53,8 @@ Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ─
   - the Win32 API subset the game uses;
   - DirectInput and DirectSound;
   - a Glide 3 implementation on OpenGL (batched draws, a specialized shader per render state).
-- **`recomp/tests/`** checks the translation against the Unicorn CPU emulator, both per instruction and per function on random inputs.
+- **`recomp/tests/`** checks the translation against the Unicorn CPU emulator, both per instruction and per function on random inputs
+  (8132 of 8322 functions match; the rest differ or could not be compared, see `docs/FINDINGS.md`).
 - **`docs/`** holds the plan (`PLAN.md`) and the findings about the game's code (`FINDINGS.md`).
 
 ## Building
@@ -76,5 +77,6 @@ Function discovery for `Porsche.exe` uses a function list exported from Ghidra (
 
 ## Status
 
-The game runs from start to finish: menus, all tracks, races with opponents, the cockpit view, replays and saves.
+Menus, races with opponents, the cockpit view, replays and saves work; not every track and mode has been played through yet.
+One player reported a blank screen in a quick race before the first Evolution race; it has not been reproduced.
 Work in progress: polishing, then HD texture replacement and higher frame rates.

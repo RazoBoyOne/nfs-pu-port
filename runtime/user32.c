@@ -75,6 +75,9 @@ static void run_on_main(void (*f)(void *), void *p) {
 }
 typedef struct WinReq { Win *w; } WinReq;
 bool renderer_metal(void);
+/* scripted test runs draw into memory with no window on screen (NFS_TEST_VISIBLE=1 shows it, for
+   measurements that need the real display) */
+bool test_hidden(void) { static int h = -1; if (h < 0) h = getenv("NFS_INJECT") && !getenv("NFS_TEST_VISIBLE"); return h; }
 static void main_create_window(void *p) {
     Win *w = ((WinReq *)p)->w;
     int sw = w->w * 2, sh = w->h * 2;
@@ -83,7 +86,7 @@ static void main_create_window(void *p) {
         double k = fmin(dm->w * 0.9 / sw, dm->h * 0.9 / sh);
         sw = (int)(sw * k); sh = (int)(sh * k);
     }
-    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | (renderer_metal() ? SDL_WINDOW_METAL : SDL_WINDOW_OPENGL));
+    w->sdl = SDL_CreateWindow(w->title, sw, sh, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | (renderer_metal() ? SDL_WINDOW_METAL : SDL_WINDOW_OPENGL) | (test_hidden() ? SDL_WINDOW_HIDDEN : 0));
     if (!w->sdl) fatal("SDL_CreateWindow: %s", SDL_GetError());
 }
 static void main_resize_window(void *p) {
@@ -92,7 +95,7 @@ static void main_resize_window(void *p) {
 }
 static void main_show(void *p) {
     Win *w = ((WinReq *)p)->w;
-    if (w->sdl) { SDL_ShowWindow(w->sdl); if (!getenv("NFS_INJECT")) SDL_RaiseWindow(w->sdl); }
+    if (w->sdl && !test_hidden()) { SDL_ShowWindow(w->sdl); if (!getenv("NFS_INJECT")) SDL_RaiseWindow(w->sdl); }
 }
 static int cursor_count;   /* the game's ShowCursor counter: hidden while < 0 */
 static void main_cursor_show(void *p) { SDL_ShowCursor(); }
@@ -190,7 +193,9 @@ static void inject(uint64_t ms) {
         {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
         {27000, 0, 1057, 225}, {27300, 1, 1, 0}, {27500, 1, 0, 0},     /* opponents dropdown */
         {28500, 0, 922, 425}, {28800, 1, 1, 0}, {29000, 1, 0, 0},      /* 7 opponents */
-        {31000, 0, 623, 819}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* RACE */
+        {29500, 0, 758, 95}, {29700, 1, 1, 0}, {29900, 1, 0, 0},       /* location dropdown */
+        {30500, 0, 623, 249}, {30700, 1, 1, 0}, {30900, 1, 0, 0},      /* Auvergne (heaviest track: the test track) */
+        {31500, 0, 623, 819}, {31800, 1, 1, 0}, {32000, 1, 0, 0},      /* RACE */
         {33000, 4, SDL_SCANCODE_UP, 1},   /* throttle held */
         {45000, 4, SDL_SCANCODE_C, 1}, {45200, 4, SDL_SCANCODE_C, 0}, {48000, 4, SDL_SCANCODE_C, 1}, {48200, 4, SDL_SCANCODE_C, 0}, {51000, 4, SDL_SCANCODE_C, 1}, {51200, 4, SDL_SCANCODE_C, 0}, {54000, 4, SDL_SCANCODE_C, 1}, {54200, 4, SDL_SCANCODE_C, 0}, {57000, 4, SDL_SCANCODE_C, 1}, {57200, 4, SDL_SCANCODE_C, 0}, {60000, 4, SDL_SCANCODE_C, 1}, {60200, 4, SDL_SCANCODE_C, 0},   /* camera every 3 s */
         /* steering left/right continuously */
@@ -224,6 +229,14 @@ static void inject(uint64_t ms) {
     };
     /* NFS_INJECT=4: full screen on at 8 s, off at 20 s (window/drawable resize checks) */
     static const Step script4[] = { {8000, 7, 0, 0}, {20000, 7, 0, 0}, {40000, 6, 0, 0} };
+    /* NFS_INJECT=5: calibration, quick race screen with the location list open */
+    static const Step script5[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
+        {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
+        {27000, 0, 758, 95}, {27300, 1, 1, 0}, {27500, 1, 0, 0},       /* location dropdown */
+        {60000, 6, 0, 0},
+    };
     /* NFS_INJECT=6: typing check, "create player" on the profile screen and a typed name */
     static const Step script6[] = {
         {18000, 0, 560, 619}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* create player */
@@ -245,8 +258,13 @@ static void inject(uint64_t ms) {
         {45000, 6, 0, 0},
     };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '5') { sc = script5; nsc = sizeof script5 / sizeof *script5; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
+    {   /* NFS_INJECT_FS=1: full screen 8 s after start (any script), as most players run it */
+        static int fs = -1;
+        if (fs < 0) fs = getenv("NFS_INJECT_FS") != NULL;
+        if (fs == 1 && ms > 8000 && nwins && wins[0].sdl) { fs = 2; SDL_SetWindowFullscreen(wins[0].sdl, true); LOG("inject: full screen"); }
+    }
     if (step >= nsc || ms < script[step].at) return;
     SDL_Event e = {0};
     SDL_Window *w = nwins ? wins[0].sdl : NULL;

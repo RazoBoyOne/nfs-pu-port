@@ -582,7 +582,16 @@ static void mt_present(void) {
         uint64_t tnow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         hud_update(last_present ? (tnow - last_present) / 1e6f : 0);
         last_present = tnow;
-        id<CAMetalDrawable> dr = ww > 0 && wh > 0 ? [layer nextDrawable] : nil;
+        bool test_hidden(void);
+        id<CAMetalDrawable> dr = ww > 0 && wh > 0 && !test_hidden() ? [layer nextDrawable] : nil;
+        if (test_hidden()) {   /* no display to pace by: keep the display's rhythm with a sleep */
+            static double next; double per = present_lock60_now() ? 1.0 / 60.0 : 1.0 / 120.0;
+            double t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+            if (next == 0 || t > next + 0.05) next = t;
+            next += per;
+            double d = next - t;
+            if (d > 0) { struct timespec ts = {0, (long)(d * 1e9)}; nanosleep(&ts, NULL); }
+        }
         if (dr) {
             MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
             p.colorAttachments[0].texture = dr.texture;

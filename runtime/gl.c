@@ -6,6 +6,7 @@
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <strings.h>
+#include <math.h>
 #include <pthread.h>
 
 #define K(name) static uint32_t name(CPU *c, const uint32_t *a)
@@ -136,7 +137,13 @@ void hud_update(float frame_ms) {
         if (frame_ms > 25) hitches++;
         if (ft_pos % 240 == 0) {
             float av = 0; for (int i = 0; i < 240; i++) av += ft_hist[i];
-            LOG("frames: avg %.1f ms, worst %.1f ms, >25ms: %d", av / 240, mx, hitches);
+            /* spread: median, 99th percentile, standard deviation, spikes (> 1.5x median) */
+            float srt[240]; memcpy(srt, ft_hist, sizeof srt);
+            for (int i = 1; i < 240; i++) { float v = srt[i]; int j = i - 1; while (j >= 0 && srt[j] > v) { srt[j + 1] = srt[j]; j--; } srt[j + 1] = v; }
+            float med = srt[120], p99 = srt[237], var = 0; int spikes = 0;
+            for (int i = 0; i < 240; i++) { float d = ft_hist[i] - av / 240; var += d * d; if (ft_hist[i] > 1.5f * med) spikes++; }
+            LOG("frames: avg %.2f ms, median %.2f, p99 %.2f, worst %.1f, sd %.2f, spikes %d, >25ms %d",
+                av / 240, med, p99, mx, sqrtf(var / 240), spikes, hitches);
             mx = 0; hitches = 0;
         }
     }
@@ -270,6 +277,17 @@ static void present(void) {
         }
     }
     SDL_GL_SwapWindow(main_sdl_window());
+    {   /* hidden test window: no vsync to wait for, keep the display's rhythm */
+        bool test_hidden(void);
+        if (test_hidden()) {
+            static double next; double per = present_lock60_now() ? 1.0 / 60.0 : 1.0 / 120.0;
+            double t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+            if (next == 0 || t > next + 0.05) next = t;
+            next += per;
+            double d = next - t;
+            if (d > 0) { struct timespec ts = {0, (long)(d * 1e9)}; nanosleep(&ts, NULL); }
+        }
+    }
     present_count_fps();
     glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
     ensure_fbo();   /* follows window resizes and game mode changes */
