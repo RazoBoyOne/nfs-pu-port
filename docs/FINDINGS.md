@@ -297,3 +297,11 @@ Next step: find what the loop waits for between frames.
 - Proof: `recomp/tests/race/race.c` runs the game's producer against its consumer. Before: wrong chunk in 4 of 4 runs
   (after 0.18-1.6 million chunks). With the lock: 5 runs of 3 million chunks, none. Not proven: that the user's hang was this
   race (the memory of the frozen process was not captured).
+
+## x86 memory order (2026-12-01, in main)
+
+- ARM lets another thread see stores in a different order; the game's code relies on x86's. Litmus test `recomp/tests/race/order.c`:
+  flag seen before its data 6-85 times in about 2.6 million reads, 0 with acquire/release accesses.
+- `GUEST_TSO` (cpu.h) is applied only to the files holding threaded code (`recomp/tso_select.py`): files, sound, streams, movies, CRT.
+  Cost on Auvergne with 7 opponents: about 3.5% unlocked, none visible with the 60 FPS lock; on all code it was about 10%.
+- It does not protect the rest of the game, and does not replace locks (see 0x56c540).

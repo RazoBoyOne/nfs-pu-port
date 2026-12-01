@@ -47,6 +47,14 @@ $PY recomp/discover.py "$GAME/nfs5.exe" build/nfs5_relocs_functions.tsv build/nf
 rm -rf build/gen_nfs5; $PY recomp/gen.py "$GAME/nfs5.exe" build/nfs5_discovered.json build/gen_nfs5 main | grep -E "cycles"
 $PY recomp/embed_patches.py build/patches/nfs5.bin build/gen_nfs5/patch_check.c
 compile_dir build/gen_nfs5 build/obj_nfs5
+echo "== x86 memory order for the threaded code (files, sound, streams, movies, CRT)"
+rm -rf build/gen_nfs5_tso; n=0
+for f in $($PY recomp/tso_select.py build/gen_nfs5 build/gen_nfs5_tso); do
+  clang $CFLAGS -DGUEST_TSO -c -I recomp/include -I build/gen_nfs5_tso -o build/obj_nfs5/$f.o build/gen_nfs5_tso/$f.c 2>>build/obj_nfs5/errors.log &
+  n=$((n + 1)); [ $((n % 2)) = 0 ] && wait
+done
+wait
+[ ! -s build/obj_nfs5/errors.log ] || { head -20 build/obj_nfs5/errors.log; exit 1; }
 unset NFS_RELOCS NFS_PATCH_OVERLAY NFS_EXTERNAL NFS_SECONDARY_SEEDS
 
 echo "== runtime"
