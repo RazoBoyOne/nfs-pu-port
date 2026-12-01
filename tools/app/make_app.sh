@@ -4,7 +4,7 @@
 #   make_app.sh --metal       "NFS Porsche (Metal).app": the same, rendering with Metal (NFS_RENDERER=metal)
 #   make_app.sh --standalone  the game files are copied inside: one self-contained app to move to
 #                             another Mac (Apple silicon). Saves then live in
-#                             ~/Library/Application Support/NFS Porsche (seeded from the bundled SaveData).
+#                             ~/Library/Application Support/NFS Porsche (new players start clean: no profile is bundled).
 # The game files are EA's: an app with them inside is for personal use only, never distribute it.
 set -e
 cd "$(dirname "$0")/../.."
@@ -20,6 +20,7 @@ APP="build/$NAME.app"
 GAME="$(cd "NFS PU/Need For Speed - Porsche Unleashed" && pwd)"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "${NFSPU_BIN:-build/nfspu}" "$APP/Contents/MacOS/nfspu"
+strip -S "$APP/Contents/MacOS/nfspu" 2>/dev/null   # no debug paths (they hold the user name); function names stay
 SDL="$(brew --prefix sdl3)/lib/libSDL3.0.dylib"
 cp "$SDL" "$APP/Contents/Frameworks/"
 install_name_tool -change "$SDL" @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/nfspu"
@@ -27,6 +28,13 @@ install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 if [ $STANDALONE = 1 ]; then
   ditto "$GAME" "$APP/Contents/Resources/game"
+  # nothing personal inside: no player profiles, records or replays (the game makes its own on the first
+  # start; HUD layouts are the game's), no log of the last race
+  mkdir "$APP/Contents/Resources/clean"
+  for f in XXhud1XX.hud XXhud2XX.hud; do cp "$GAME/SaveData/$f" "$APP/Contents/Resources/clean/"; done
+  rm -r "${APP:?}/Contents/Resources/game/SaveData"
+  mv "$APP/Contents/Resources/clean" "$APP/Contents/Resources/game/SaveData"
+  rm -f "${APP:?}/Contents/Resources/game/fe_out.txt"
 else
   ln -s "$GAME" "$APP/Contents/Resources/game"
 fi
