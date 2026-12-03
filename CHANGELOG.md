@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.5 (2026-12-03)
+
+### Fixed
+
+- Thin dark lines across 2D menu images (track map, movie windows) and a seam in the middle of menu panels.
+
 ## v1.0.4 (2026-12-03)
 
 ### Fixed
