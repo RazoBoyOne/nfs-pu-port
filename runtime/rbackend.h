@@ -7,7 +7,9 @@
 #include <stdbool.h>
 
 enum { RB_NKEY = 29 };   /* fragment program key, see glide.c apply_state */
-enum { RB_VF = 15 };     /* floats per vertex: x, y, z(0..65535), 1/w; r, g, b, a (0..255); s0, t0, q0; s1, t1, q1; fog (0..1) */
+enum { RB_VF = 19 };     /* floats per vertex: x, y, z(0..65535), 1/w; r, g, b, a (0..255); s0, t0, q0; s1, t1, q1; fog (0..1);
+                            box0: s and t range of texture 0 that the triangle may sample (s min, t min, s max, t max,
+                            in the s/q, t/q units of Glide; +-1e9 = no limit), see glide.c tri_box */
 enum { RB_TRIANGLES, RB_LINES, RB_POINTS };
 
 typedef struct RbTexUnit {

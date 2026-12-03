@@ -22,10 +22,11 @@ static const char *VS =
     "attribute vec3 a_t0;\n"       /* sow, tow, qow */
     "attribute vec3 a_t1;\n"
     "attribute float a_fog;\n"
-    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog;\n"
+    "attribute vec4 a_box0;\n"    /* texture 0 range of a flat triangle (glide.c tri_box) */
+    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog; varying vec4 v_box0;\n"
     "void main() {\n"
     "  gl_Position = vec4(a_pos.x / res.x * 2.0 - 1.0, 1.0 - a_pos.y / res.y * 2.0, 0.0, 1.0);\n"
-    "  v_col = a_col / 255.0; v_t0 = a_t0; v_t1 = a_t1; v_oow = a_pos.w; v_z = a_pos.z; v_fog = a_fog;\n"
+    "  v_col = a_col / 255.0; v_t0 = a_t0; v_t1 = a_t1; v_oow = a_pos.w; v_z = a_pos.z; v_fog = a_fog; v_box0 = a_box0;\n"
     "}\n";
 
 /* Glide combine: f(local, other) per function, scaled by a factor; all in 0..1 */
@@ -35,7 +36,7 @@ static const char *FS =
     "uniform float alpha_ref;\n"
     "uniform vec3 chroma;\n"
     "uniform float bias;\n"
-    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog;\n"
+    "varying vec4 v_col; varying vec3 v_t0, v_t1; varying float v_oow, v_z, v_fog; varying vec4 v_box0;\n"
     "vec3 comb_rgb(int func, vec3 fac, vec3 l, float la, vec3 o) {\n"
     "  if (func == 0) return vec3(0.0);\n"
     "  if (func == 1) return l;\n"
@@ -91,7 +92,7 @@ static const char *FS =
     "void main() {\n"
     "  vec4 t1 = vec4(0.0), t0 = vec4(0.0);\n"
     "  if (use1 != 0) { float q = q_from != 0 ? v_t1.z : v_oow; t1 = texture2D(tex1, v_t1.xy / q / scale1); }\n"
-    "  if (use0 != 0) { float q = q_from != 0 ? v_t0.z : v_oow; t0 = texture2D(tex0, v_t0.xy / q / scale0); }\n"
+    "  if (use0 != 0) { float q = q_from != 0 ? v_t0.z : v_oow; t0 = texture2D(tex0, clamp(v_t0.xy / q, v_box0.xy, v_box0.zw) / scale0); }\n"
     "  vec4 up = use1 != 0 ? tmu(tc1, tc1_inv, t1, vec4(0.0)) : vec4(0.0);\n"
     "  vec4 tex = use0 != 0 ? tmu(tc0, tc0_inv, t0, up) : up;\n"
     "  if (chroma_on != 0 && all(lessThan(abs(tex.rgb - chroma), vec3(0.5 / 255.0)))) discard;\n"
@@ -135,7 +136,7 @@ static GLuint compile(GLenum type, const char *src) {
     if (!ok) { char log[2048]; glGetShaderInfoLog(s, sizeof log, NULL, log); fatal("Glide shader: %s", log); }
     return s;
 }
-enum { A_POS = 0, A_COL = 1, A_T0 = 2, A_T1 = 3, A_FOG = 4 };
+enum { A_POS = 0, A_COL = 1, A_T0 = 2, A_T1 = 3, A_FOG = 4, A_BOX0 = 5 };
 /* Shader variants: the combine modes, texture use, fog mode, alpha test, chroma key and depth mode
    are compile-time constants of each fragment program (no per-pixel branching on them; no depth
    writes when the depth buffer is off), compiled on first use and kept. */
@@ -183,7 +184,7 @@ static Variant *variant_for(const int *k) {
     free(src);
     glAttachShader(p, f);
     glBindAttribLocation(p, A_POS, "a_pos"); glBindAttribLocation(p, A_COL, "a_col");
-    glBindAttribLocation(p, A_T0, "a_t0"); glBindAttribLocation(p, A_T1, "a_t1"); glBindAttribLocation(p, A_FOG, "a_fog");
+    glBindAttribLocation(p, A_T0, "a_t0"); glBindAttribLocation(p, A_T1, "a_t1"); glBindAttribLocation(p, A_FOG, "a_fog"); glBindAttribLocation(p, A_BOX0, "a_box0");
     glLinkProgram(p);
     GLint ok; glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) { char log[2048]; glGetProgramInfoLog(p, sizeof log, NULL, log); fatal("Glide program: %s", log); }
@@ -266,9 +267,10 @@ static void gl_draw(int prim, const float *v, int n) {
     glEnableVertexAttribArray(A_T0); glVertexAttribPointer(A_T0, 3, GL_FLOAT, GL_FALSE, st, v + 8);
     glEnableVertexAttribArray(A_T1); glVertexAttribPointer(A_T1, 3, GL_FLOAT, GL_FALSE, st, v + 11);
     glEnableVertexAttribArray(A_FOG); glVertexAttribPointer(A_FOG, 1, GL_FLOAT, GL_FALSE, st, v + 14);
+    glEnableVertexAttribArray(A_BOX0); glVertexAttribPointer(A_BOX0, 4, GL_FLOAT, GL_FALSE, st, v + 15);
     glDrawArrays(prim == RB_LINES ? GL_LINES : prim == RB_POINTS ? GL_POINTS : GL_TRIANGLES, 0, n);
     glDisableVertexAttribArray(A_POS); glDisableVertexAttribArray(A_COL); glDisableVertexAttribArray(A_T0);
-    glDisableVertexAttribArray(A_T1); glDisableVertexAttribArray(A_FOG);
+    glDisableVertexAttribArray(A_T1); glDisableVertexAttribArray(A_FOG); glDisableVertexAttribArray(A_BOX0);
 }
 static void gl_clear(const float c[4], double depth, bool clear_depth, bool depth_write) {
     glClearColor(c[0], c[1], c[2], c[3]);

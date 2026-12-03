@@ -150,6 +150,40 @@ static void emit(uint32_t v) {
         else q[0] = q[1] = 0, q[2] = 1;
     }
     o[14] = off_fog >= 0 ? rdf(v + off_fog) / 255.0f : 0;
+    o[15] = o[16] = -1e9f; o[17] = o[18] = 1e9f;
+}
+/* Seams in 2D pictures: the menus draw images (track maps, panels, movie windows) as textured tiles whose
+   texture holds the picture with transparent padding around it, or the picture's other half. At
+   640x480 the outermost pixels sample texel centres; drawn at the window's resolution they are
+   filtered with the padding: a thin dark line on every seam. A flat triangle (one depth, as 2D is)
+   samples only within its own texture coordinates, half a texel inside, as at 640x480; 3D is not
+   limited. Flat triangles also get their corners on whole game pixels (below). NFS_SEAMS=1 turns both off. */
+static void tri_box(float *o) {
+    static int off = -1; if (off < 0) off = getenv("NFS_SEAMS") != NULL;
+    if (off) return;
+    float *v[3] = {o, o + VF, o + 2 * VF};
+    float w0 = v[0][3];
+    for (int i = 1; i < 3; i++) if (fabsf(v[i][3] - w0) > 1e-6f * fabsf(w0)) return;
+    /* corners on whole game pixels: 640x480 covers a pixel when its centre is inside, so tiles that
+       meet at 372.96 and 373.04 join there; drawn at the window's resolution the hairline between them
+       left rows of background showing (dark lines through the track map and the movie windows) */
+    for (int i = 0; i < 3; i++) { v[i][0] = roundf(v[i][0]); v[i][1] = roundf(v[i][1]); }
+    GTex *x = bound[0];
+    if (!x || off_st[0] < 0 || !x->w || !x->h) return;
+    float sc0 = 256.0f, sc1 = 256.0f;   /* as apply_state: s,t span 0..256 over the larger side */
+    if (x->aspect_log2 > 0) sc1 = 256.0f / (1 << x->aspect_log2);
+    if (x->aspect_log2 < 0) sc0 = 256.0f / (1 << -x->aspect_log2);
+    float hs = 0.5f * sc0 / x->w, ht = 0.5f * sc1 / x->h;
+    float s0 = 1e9f, s1 = -1e9f, t0 = 1e9f, t1 = -1e9f;
+    for (int i = 0; i < 3; i++) {
+        float q = v[i][10]; if (q == 0) return;
+        float ss = v[i][8] / q, tt = v[i][9] / q;
+        s0 = fminf(s0, ss); s1 = fmaxf(s1, ss); t0 = fminf(t0, tt); t1 = fmaxf(t1, tt);
+    }
+    float a0 = s0 + hs, a1 = s1 - hs, b0 = t0 + ht, b1 = t1 - ht;
+    if (a0 > a1) a0 = a1 = 0.5f * (s0 + s1);
+    if (b0 > b1) b0 = b1 = 0.5f * (t0 + t1);
+    for (int i = 0; i < 3; i++) { v[i][15] = a0; v[i][16] = b0; v[i][17] = a1; v[i][18] = b1; }
 }
 static bool culled(uint32_t a, uint32_t b, uint32_t c) {
     if (!cull_mode) return false;
@@ -177,7 +211,7 @@ static void drawlog_tri(uint32_t v0, uint32_t v1, uint32_t v2) {
                     drawlog = fopen(path, "w"); open_frame = swap_count; if (!drawlog) { drawlog_frame = -1; return; } }
     uint32_t v[3] = {v0, v1, v2}; float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     for (int i = 0; i < 3; i++) { float x = rdf(v[i] + off_xy), y = rdf(v[i] + off_xy + 4); x0 = fminf(x0, x); x1 = fmaxf(x1, x); y0 = fminf(y0, y); y1 = fmaxf(y1, y); }
-    fprintf(drawlog, "box %.0f,%.0f-%.0f,%.0f", x0, y0, x1, y1);
+    fprintf(drawlog, "box %.0f,%.0f-%.0f,%.0f ys %.4f %.4f %.4f oow %.6g %.6g %.6g", x0, y0, x1, y1, rdf(v[0] + off_xy + 4), rdf(v[1] + off_xy + 4), rdf(v[2] + off_xy + 4), off_w >= 0 ? rdf(v[0] + off_w) : -1, off_w >= 0 ? rdf(v[1] + off_w) : -1, off_w >= 0 ? rdf(v[2] + off_w) : -1);
     for (int t = 0; t < 2; t++) {   /* each texture once, as PPM (alpha as a second image) next to the log */
         GTex *x = bound[t]; static uint32_t done[512]; static int nd;
         if (!x || off_st[t] < 0) continue;
@@ -209,10 +243,10 @@ K(grDrawTriangle) {
     begin_draw();
     if (drawlog_frame != -1) drawlog_tri(a[0], a[1], a[2]);
     if (culled(a[0], a[1], a[2])) return 0;
-    batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]);
+    batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); tri_box(vbuf + (size_t)(nverts - 3) * VF);
     return 0;
 }
-K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); return 0; }
+K(grAADrawTriangle) { begin_draw(); if (culled(a[0], a[1], a[2])) return 0; batch_room(RB_TRIANGLES, 3); emit(a[0]); emit(a[1]); emit(a[2]); tri_box(vbuf + (size_t)(nverts - 3) * VF); return 0; }
 K(grDrawLine) { begin_draw(); batch_room(RB_LINES, 2); emit(a[0]); emit(a[1]); return 0; }
 K(grDrawPoint) { begin_draw(); batch_room(RB_POINTS, 1); emit(a[0]); return 0; }
 
@@ -693,6 +727,7 @@ K(grLfbWriteRegion) { flush_batch();   /* (dst_buffer, x, y, src_format, w, h, p
     uint8_t *img = malloc((size_t)w * h * 4);
     lfb_pixels_to_rgba(img, a[8], a[7], w, h, a[3]);
     blit_rgba(img, a[1], a[2], w, h);
+    { static int on = -1; if (on < 0) on = getenv("NFS_LFBLOG") != NULL; if (on) LOG("LFB write region %d,%d %dx%d fmt %u frame %d", (int)a[1], (int)a[2], w, h, a[3], swap_count); }
     free(img);
     present_front_write(a[0]);
     return 1;

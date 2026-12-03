@@ -297,8 +297,16 @@ static void inject(uint64_t ms) {
         {40000, 4, SDL_SCANCODE_UP, 1},
         {80000, 6, 0, 0},
     };
+    /* NFS_INJECT=11: the track map: quick race screen, "location setup..." */
+    static const Step script11[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
+        {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
+        {28000, 0, 803, 141}, {28300, 1, 1, 0}, {28500, 1, 0, 0},      /* location setup... */
+        {40000, 6, 0, 0},
+    };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '5') { sc = script5; nsc = sizeof script5 / sizeof *script5; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else if (e && *e == '8') { sc = script8; nsc = sizeof script8 / sizeof *script8; } else if (e && *e == '9') { sc = script9; nsc = sizeof script9 / sizeof *script9; } else if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '1' && e[1] == '1') { sc = script11; nsc = sizeof script11 / sizeof *script11; } else if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '5') { sc = script5; nsc = sizeof script5 / sizeof *script5; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else if (e && *e == '8') { sc = script8; nsc = sizeof script8 / sizeof *script8; } else if (e && *e == '9') { sc = script9; nsc = sizeof script9 / sizeof *script9; } else if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
     {   /* NFS_INJECT_FS=1: full screen 8 s after start (any script), as most players run it */
         static int fs = -1;
