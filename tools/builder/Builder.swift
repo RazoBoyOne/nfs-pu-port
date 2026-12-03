@@ -9,7 +9,32 @@ import UniformTypeIdentifiers
 
 let patchedExeSHA = "c318af393d4c2b7071a820ca3d69e956bbd94769b6e5c2e3e49f498ecbc94906"
 let wikiURL = URL(string: "https://www.pcgamingwiki.com/wiki/Need_for_Speed:_Porsche_Unleashed")!
-let totalSteps = 7.0
+let releasesAPI = URL(string: "https://api.github.com/repos/RazoBoyOne/nfs-pu-port/releases/latest")!
+
+/// Parts of the build in order, weighted by how long each takes .
+/// The scripts print "PHASE <name>" when one starts and "SUB <done> <total>" inside it.
+/// Weights are seconds of a first build on 2 cores of an M5 Pro (about 2 minutes in all).
+let phases: [(name: String, weight: Double)] = [
+    ("check", 0.5), ("venv", 4), ("sdl3", 33), ("copy", 1), ("patch", 0.5), ("glide", 3), ("dll", 1),
+    ("extract", 2), ("tables", 0.5), ("nfs5gen", 18), ("nfs5cc", 47), ("tso", 10), ("runtime", 2),
+    ("app", 3), ("cleanup", 0.5)]
+let phaseTotal = phases.reduce(0) { $0 + $1.weight }
+
+func versionParts(_ v: String) -> [Int] {
+    v.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")).split(separator: ".").map { Int($0) ?? 0 }
+}
+func isNewer(_ a: String, than b: String) -> Bool {
+    let x = versionParts(a), y = versionParts(b)
+    for i in 0..<max(x.count, y.count) {
+        let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+        if p != q { return p > q }
+    }
+    return false
+}
+let builderVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+let installedGame = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/NFS Porsche.app")
+
+struct Release: Decodable { let tag_name: String; let html_url: String; let body: String? }
 
 enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(String) }
 
@@ -18,8 +43,12 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     @Published var gameState: GameState = .none
     @Published var patchURL: URL?
     @Published var running = false
-    @Published var step = 0.0
+    @Published var progress = 0.0          // 0...1
     @Published var stepText = ""
+    @Published var timeLeft: String?
+    @Published var update: Release?
+    @Published var installedVersion: String?
+    private var phaseIndex = -1, phaseBase = 0.0, skipped = 0.0, started = Date(), pending = ""
     @Published var log = ""
     @Published var error: String?
     @Published var resultApp: URL?
@@ -68,7 +97,8 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
 
     func build() {
         guard let game = gameURL else { return }
-        running = true; step = 0; stepText = "Starting"; log = ""; error = nil; resultApp = nil
+        running = true; progress = 0; stepText = "Starting"; log = ""; error = nil; resultApp = nil
+        phaseIndex = -1; phaseBase = 0; skipped = 0; started = Date(); pending = ""; timeLeft = nil
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NFS Porsche Builder")
@@ -100,11 +130,13 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                 pipe.fileHandleForReading.readabilityHandler = nil
                 self.running = false
                 if proc.terminationStatus == 0 {
-                    self.step = totalSteps; self.stepText = "Done"
+                    self.progress = 1; self.stepText = "Done"; self.timeLeft = nil
                     self.resultApp = out.appendingPathComponent("NFS Porsche.app")
+                    self.readInstalled()
                 } else if self.error == nil {
                     self.error = "The build stopped. The details below show where."
                 }
+                self.timeLeft = nil
             }
         }
         do { try p.run(); process = p } catch { self.error = error.localizedDescription; running = false }
@@ -112,13 +144,60 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
 
     func cancel() { process?.terminate() }
 
+    private func setProgress(_ units: Double) {
+        progress = min(units / phaseTotal, 0.99)
+        let done = units - skipped, left = phaseTotal - units
+        let t = Date().timeIntervalSince(started)
+        guard done > phaseTotal * 0.25, t > 20 else { timeLeft = nil; return }
+        let secs = t * left / done
+        timeLeft = secs < 60 ? "less than a minute left" : "about \(Int((secs / 60).rounded())) min left"
+    }
+
+    func readInstalled() {
+        let plist = installedGame.appendingPathComponent("Contents/Info.plist")
+        installedVersion = (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String)
+    }
+
+    /// Asks GitHub for the latest release (a public address; nothing about this Mac or its user is sent).
+    func checkForUpdate(manual: Bool = false) async {
+        if !manual && UserDefaults.standard.bool(forKey: "noUpdateCheck") { return }
+        var req = URLRequest(url: releasesAPI, timeoutInterval: 15)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("NFS-Porsche-Builder", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, _) = try await URLSession.shared.data(for: req)
+            let r = try JSONDecoder().decode(Release.self, from: data)
+            if isNewer(r.tag_name, than: builderVersion) { update = r }
+            else if manual { alert("You have the latest version (\(builderVersion)).") }
+        } catch {
+            if manual { alert("Couldn't check for updates: \(error.localizedDescription)") }
+        }
+    }
+
+    private func alert(_ text: String) {
+        let a = NSAlert(); a.messageText = "NFS Porsche Builder"; a.informativeText = text; a.runModal()
+    }
+
     private func consume(_ s: String) {
         log += s
-        for line in s.split(separator: "\n") {
+        pending += s
+        var lines = pending.components(separatedBy: "\n")
+        pending = lines.removeLast()          // an unfinished line waits for the rest
+        for line in lines {
             if line.hasPrefix("STEP ") {
                 let parts = line.dropFirst(5).split(separator: " ", maxSplits: 1)
-                if let n = Double(parts[0].split(separator: "/")[0]) { step = n - 1 }
                 stepText = parts.count > 1 ? String(parts[1]) : ""
+            } else if line.hasPrefix("PHASE ") {
+                let name = String(line.dropFirst(6))
+                guard let i = phases.firstIndex(where: { $0.name == name }), i > phaseIndex else { continue }
+                // phases left out (SDL3 already built, say) count as done but not as work for the time estimate
+                for k in max(phaseIndex + 1, 0)..<i where k != phaseIndex { skipped += phases[k].weight }
+                phaseIndex = i
+                phaseBase = phases[..<i].reduce(0) { $0 + $1.weight }
+                setProgress(phaseBase)
+            } else if line.hasPrefix("SUB "), phaseIndex >= 0 {
+                let n = line.dropFirst(4).split(separator: " ").compactMap { Double($0) }
+                if n.count == 2, n[1] > 0 { setProgress(phaseBase + phases[phaseIndex].weight * min(n[0] / n[1], 1)) }
             } else if line.hasPrefix("ERROR ") {
                 var msg = String(line.dropFirst(6))
                 for tag in ["NEED_CLT ", "NEED_PATCH "] where msg.hasPrefix(tag) { msg.removeFirst(tag.count) }
@@ -150,8 +229,23 @@ struct Card<Content: View>: View {
     }
 }
 
+struct Banner<Buttons: View>: View {
+    let icon: String; let color: Color; let text: String
+    @ViewBuilder var buttons: Buttons
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundColor(color).font(.title3)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            buttons
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(color.opacity(0.12)))
+    }
+}
+
 struct ContentView: View {
-    @StateObject var m = Model()
+    @ObservedObject var m: Model
     @State var showLog = false
     @State var showSources = false
     @State var dropping = false
@@ -159,6 +253,18 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if let u = m.update {
+                Banner(icon: "arrow.down.circle.fill", color: .accentColor,
+                       text: "Version \(u.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))) is out (you have \(builderVersion)).") {
+                    Button("Later") { m.update = nil }
+                    Button("Download") { if let url = URL(string: u.html_url) { NSWorkspace.shared.open(url) } }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            if let iv = m.installedVersion, isNewer(builderVersion, than: iv), m.resultApp == nil {
+                Banner(icon: "info.circle.fill", color: .orange,
+                       text: "The game in Applications is version \(iv). Build it again to update it to \(builderVersion); your saves stay.") { EmptyView() }
+            }
             Card(number: 1, title: "Your copy of the game", done: { if case .folder = m.gameState { return true }; return m.gameState == .image }()) {
                 gameCard
             }
@@ -177,6 +283,11 @@ struct ContentView: View {
         .frame(width: 600)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showSources) { SourcesView() }
+        .onAppear {
+            guard ProcessInfo.processInfo.environment["BUILDER_SNAPSHOT"] == nil else { return }
+            m.readInstalled()
+            Task { await m.checkForUpdate() }
+        }
     }
 
     var header: some View {
@@ -241,9 +352,17 @@ struct ContentView: View {
 
     var buildCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if m.running || m.step > 0 || m.error != nil {
-                ProgressView(value: m.step, total: totalSteps)
-                Text(m.running ? "\(m.stepText)…" : m.stepText).font(.callout).foregroundColor(.secondary)
+            if m.running || m.progress > 0 || m.error != nil {
+                HStack(spacing: 10) {
+                    ProgressView(value: m.progress)
+                    Text("\(Int(m.progress * 100))%").font(.system(.callout, design: .rounded).monospacedDigit())
+                        .frame(width: 40, alignment: .trailing)
+                }
+                HStack {
+                    Text(m.running ? "\(m.stepText)…" : m.stepText)
+                    Spacer()
+                    if m.running, let t = m.timeLeft { Text(t) }
+                }.font(.callout).foregroundColor(.secondary)
             }
             if let e = m.error {
                 Label(e, systemImage: "xmark.octagon").foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
@@ -259,7 +378,7 @@ struct ContentView: View {
                     Button { m.build() } label: { Text(m.error == nil ? "Build the game" : "Try again").frame(minWidth: 120) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction).controlSize(.large).disabled(!m.canBuild)
-                    Text("Takes 5–15 minutes. The app goes to Applications in your home folder.")
+                    Text("Takes a few minutes. The app goes to Applications in your home folder.")
                         .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -321,21 +440,29 @@ struct SourcesView: View {
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
     }
     let game = URL(fileURLWithPath: "/Games/Need For Speed - Porsche Unleashed")
-    shot("1-empty") { _ in }
+    shot("1-empty") { $0.update = Release(tag_name: "v1.0.6", html_url: "", body: nil); $0.installedVersion = "1.0.4" }
     shot("2-needs-patch") { $0.gameURL = game; $0.gameState = .folder(patched: false) }
     shot("3-building") { $0.gameURL = game; $0.gameState = .folder(patched: true); $0.running = true
-        $0.step = 4; $0.stepText = "Translating the game code for Apple silicon"; $0.log = "== nfs5.exe\nfunctions: 8851\n" }
-    shot("4-done") { $0.gameURL = game; $0.gameState = .folder(patched: true); $0.step = 7; $0.stepText = "Done"
+        $0.progress = 0.47; $0.timeLeft = "about 6 min left"; $0.stepText = "Translating the game code for Apple silicon"; $0.log = "== nfs5.exe\nfunctions: 8851\n" }
+    shot("4-done") { $0.gameURL = game; $0.gameState = .folder(patched: true); $0.progress = 1; $0.stepText = "Done"
         $0.resultApp = URL(fileURLWithPath: "/Applications/NFS Porsche.app") }
-    shot("5-error") { $0.gameURL = game; $0.gameState = .folder(patched: false); $0.step = 3; $0.stepText = "Checking the community patch 1.06"
+    shot("5-error") { $0.gameURL = game; $0.gameState = .folder(patched: false); $0.progress = 0.12; $0.stepText = "Checking the community patch 1.06"
         $0.patchURL = URL(fileURLWithPath: "/Downloads/patch.zip"); $0.error = "This is not the community patch 1.06 (its nfs5.exe, nfs5.dll or Glide driver differ)" }
     exit(0)
 }
 
 @main struct BuilderApp: App {
+    @StateObject var model = Model()
+    @AppStorage("noUpdateCheck") var noUpdateCheck = false
     init() { if let d = ProcessInfo.processInfo.environment["BUILDER_SNAPSHOT"] { MainActor.assumeIsolated { snapshots(d) } } }
     var body: some Scene {
-        WindowGroup("NFS Porsche Builder") { ContentView() }
+        WindowGroup("NFS Porsche Builder") { ContentView(m: model) }
             .windowResizability(.contentSize)
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { Task { await model.checkForUpdate(manual: true) } }
+                    Toggle("Check for Updates Automatically", isOn: Binding(get: { !noUpdateCheck }, set: { noUpdateCheck = !$0 }))
+                }
+            }
     }
 }

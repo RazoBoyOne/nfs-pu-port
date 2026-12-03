@@ -12,6 +12,16 @@ Makes `NFS Porsche.app` from your own copy of the game. No game files come with 
   tools/builder/build_app.sh --game "<game folder or .iso>" [--patch nfs5_pu_patch_1.06.zip] [--out <dir>]
   ```
 
+## Progress and updates
+
+- The scripts print `PHASE <name>` when a part of the build starts and `SUB <done> <total>` inside it; the window
+  weighs the parts by how long they take (`phases` in `Builder.swift`) and shows percent and the time left.
+  A first build takes about 2 minutes on 2 cores of an M5 Pro.
+- At start the window asks GitHub for the latest release (`releases/latest`, a public address; nothing about the
+  Mac or its user is sent) and offers the download when it is newer than its own version (`VERSION`). The app
+  menu has Check for Updates… and a switch to turn the automatic check off. When the game in Applications was
+  built by an older version, the window says so.
+
 ## Any copy of the game
 
 The data (tracks, cars, sound, texts) can come from any copy, in any language. The code is always the same:
