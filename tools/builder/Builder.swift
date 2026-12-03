@@ -8,7 +8,7 @@ import CryptoKit
 import UniformTypeIdentifiers
 
 let patchedExeSHA = "c318af393d4c2b7071a820ca3d69e956bbd94769b6e5c2e3e49f498ecbc94906"
-let wikiURL = URL(string: "https://www.pcgamingwiki.com/wiki/Need_for_Speed:_Porsche_Unleashed")!
+let patchPageURL = URL(string: "https://community.pcgamingwiki.com/files/file/2708-veroks-verokster-need-for-speed-v-porsche-unleashed-patch-v106/")!
 let releasesAPI = URL(string: "https://api.github.com/repos/RazoBoyOne/nfs-pu-port/releases/latest")!
 
 /// Parts of the build in order, weighted by how long each takes .
@@ -344,6 +344,7 @@ struct ContentView: View {
                     Spacer()
                     Button("Choose…") { pick(game: false) }.disabled(m.running)
                 }
+                Link("Get the patch 1.06", destination: patchPageURL).font(.caption)
                 Text("The port is built from the patched game code. The patch is installed into a copy; your game stays as it is.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -415,9 +416,9 @@ struct SourcesView: View {
             Text("Need for Speed: Porsche Unleashed (2000) is, as far as we know, not sold digitally today. Use your own original disc, or a second-hand original copy. Install it on a Windows PC, or in CrossOver or Parallels on this Mac, then choose the installed folder here. A disc image (.iso) of your disc works as well.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("The community patch 1.06").font(.title3.bold())
-            Text("Verok's unofficial patch 1.06 fixes the game for modern systems; the port is built from it. PCGamingWiki lists it with its download.")
+            Text("Verok's unofficial patch 1.06 fixes the game for modern systems; the port is built from it. It is downloaded from PCGamingWiki's file section.")
                 .fixedSize(horizontal: false, vertical: true)
-            Link("Open PCGamingWiki", destination: wikiURL)
+            Link("Download the patch 1.06 (PCGamingWiki)", destination: patchPageURL)
             HStack { Spacer(); Button("Close") { dismiss() }.keyboardShortcut(.cancelAction) }
         }
         .padding(24).frame(width: 480)
