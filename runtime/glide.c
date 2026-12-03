@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <time.h>
+#include <unistd.h>
 #include <strings.h>
 
 /* every entry point runs under one lock with the GL context current on the calling thread */
@@ -353,9 +354,14 @@ K(grBufferClear) { flush_batch();   /* (color ARGB, alpha, depth) */
 __attribute__((weak)) volatile int guest_in_race;
 bool glide_in_race(void) { return guest_in_race; }
 __attribute__((weak)) void cov_frame(int n) { (void)n; }   /* tools/cov: coverage build overrides it */
-K(grBufferSwap) { flush_batch();
+int glide_frame_ticks;   /* 128 Hz game ticks since the previous swap (spike log) */
+CPU *volatile glide_cpu;   /* the thread that draws (spike log: its own sleeps and waits) */
+K(grBufferSwap) { flush_batch(); glide_cpu = c;
+    { static uint32_t lt; uint32_t t = rd32(0x6b7c40); glide_frame_ticks = (int)(t - lt); lt = t; }
     gl_setup();
     swap_count++;
+    { static int h = -1; if (h < 0) h = getenv("NFS_TEST_HANG") ? atoi(getenv("NFS_TEST_HANG")) : 0;   /* debug: freeze the game thread at this frame (watchdog test) */
+      if (h > 0 && swap_count == h) { LOG("test hang"); for (;;) sleep(1000); } }
     cov_frame(swap_count);
     { static bool was; bool now = glide_in_race();
       if (was != now) { was = now; LOG("race view %s (frame %d)", now ? "on" : "off", swap_count); } }
@@ -448,7 +454,10 @@ K(grTexCalcMemRequired) {   /* (small_lod, large_lod, aspect, fmt) */
 }
 K(grTexMinAddress) { return 0; }
 K(grTexMaxAddress) { return TMU_MEM - 8; }
-K(grTexDownloadTable) {
+uint64_t stat_tex_ns;
+static uint32_t grTexDownloadTable_inner(CPU *c, const uint32_t *a);
+K(grTexDownloadTable) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t r = grTexDownloadTable_inner(c, a); stat_tex_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; return r; }
+static uint32_t grTexDownloadTable_inner(CPU *c, const uint32_t *a) {
     static int n; if (n++ < 5) LOG("grTexDownloadTable type %u", a[0]);
     if (a[0] == 2 || a[0] == 3) memcpy(palette, MEM + a[1], sizeof palette);
     return 0;
@@ -493,7 +502,9 @@ static GTex *tex_at(int tmu, uint32_t addr, bool create) {
     return t;
 }
 /* GrTexInfo: small_lod, large_lod, aspect, format, data */
-K(grTexDownloadMipMap) { flush_batch();   /* (tmu, start, evenOdd, info*) */
+static uint32_t grTexDownloadMipMap_inner(CPU *c, const uint32_t *a);
+K(grTexDownloadMipMap) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t r = grTexDownloadMipMap_inner(c, a); stat_tex_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; return r; }
+static uint32_t grTexDownloadMipMap_inner(CPU *c, const uint32_t *a) { flush_batch();   /* (tmu, start, evenOdd, info*) */
     gl_setup();
     uint32_t info = a[3];
     int small = (int32_t)rd32(info), large = (int32_t)rd32(info + 4), aspect = (int32_t)rd32(info + 8), fmt = rd32(info + 12);
@@ -517,7 +528,9 @@ K(grTexDownloadMipMap) { flush_batch();   /* (tmu, start, evenOdd, info*) */
     dirty = true;
     return 0;
 }
-K(grTexDownloadMipMapLevelPartial) { flush_batch();   /* (tmu, start, thisLod, largeLod, aspect, fmt, evenOdd, data, start_row, end_row) */
+static uint32_t grTexDownloadMipMapLevelPartial_inner(CPU *c, const uint32_t *a);
+K(grTexDownloadMipMapLevelPartial) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t r = grTexDownloadMipMapLevelPartial_inner(c, a); stat_tex_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; return r; }
+static uint32_t grTexDownloadMipMapLevelPartial_inner(CPU *c, const uint32_t *a) { flush_batch();   /* (tmu, start, thisLod, largeLod, aspect, fmt, evenOdd, data, start_row, end_row) */
     gl_setup();
     GTex *t = tex_at(a[0] & 1, a[1], true);
     int lod = (int32_t)a[2], large = (int32_t)a[3], aspect = (int32_t)a[4], fmt = a[5];
@@ -636,7 +649,12 @@ K(grLfbLock) { flush_batch();   /* (type, buffer, writeMode, origin, pixelPipeli
     int bpp = lfb_write_mode >= 4 && lfb_write_mode <= 5 ? 4 : 2;
     lfb_locked_write = (a[0] & 1) != 0;
     if (!lfb_locked_write) {
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         read_fb_to(lfb_mem, lfb_w, 0, 0, win_w, win_h);   /* read lock: the real frame */
+        {   /* debug: NFS_LFBLOG=1 logs read locks (who and how long) */
+            static int on = -1; if (on < 0) on = getenv("NFS_LFBLOG") != NULL;
+            if (on) LOG("LFB read lock %dx%d from %#x: %.1f ms", win_w, win_h, rd32(c->r[ESP]), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
+        }
     } else if (bpp == 2) {
         /* write lock: pixels the game leaves untouched keep a marker and are skipped at unlock,
            so the frame does not have to be read back (that was slow at window resolution) */
@@ -704,8 +722,10 @@ RbBackend RB;
 bool renderer_metal(void) {
     static int m = -1;
     if (m < 0) {
+        /* Metal is the renderer. OpenGL is kept only for debugging and comparisons:
+           NFS_RENDERER=gl, NFS_RENDERER=both (rb_tee.c) or the OpenGL THRASH driver (NFS_DRIVER=opengl) */
         const char *e = getenv("NFS_RENDERER"), *d = getenv("NFS_DRIVER");
-        m = e && !strcasecmp(e, "metal") && !(d && !strcasecmp(d, "opengl"));
+        m = !(e && (!strcasecmp(e, "gl") || !strcasecmp(e, "opengl") || !strcasecmp(e, "both"))) && !(d && !strcasecmp(d, "opengl"));
     }
     return m;
 }

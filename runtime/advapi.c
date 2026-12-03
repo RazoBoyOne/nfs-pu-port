@@ -174,11 +174,17 @@ static const Import T[] = {
 };
 
 void registry_init(void) {
-    snprintf(store, sizeof store, "%s/nfspu_registry.reg", GAME_DIR);
+    /* the game's settings: in the user folder when there is one (an app bundle can be read-only:
+       macOS runs a downloaded app from a read-only copy); the one in the game folder seeds it */
+    extern char USER_DIR[];
+    snprintf(store, sizeof store, "%s/nfspu_registry.reg", USER_DIR[0] ? USER_DIR : GAME_DIR);
     if (!load(store)) {
         char p[1100];
-        snprintf(p, sizeof p, "%s/RegSetup.reg", GAME_DIR);
-        if (!load(p)) LOG("warning: no registry (%s missing)", p);
+        snprintf(p, sizeof p, "%s/nfspu_registry.reg", GAME_DIR);
+        if (!USER_DIR[0] || !load(p)) {
+            snprintf(p, sizeof p, "%s/RegSetup.reg", GAME_DIR);
+            if (!load(p)) LOG("warning: no registry (%s missing)", p);
+        }
         save();
     }
     /* nfs5.exe checks the DirectX version: report DirectX 7 (the game's own DirectX use is emulated) */

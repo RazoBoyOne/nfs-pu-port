@@ -97,6 +97,15 @@ static void main_show(void *p) {
     Win *w = ((WinReq *)p)->w;
     if (w->sdl && !test_hidden()) { SDL_ShowWindow(w->sdl); if (!getenv("NFS_INJECT")) SDL_RaiseWindow(w->sdl); }
 }
+static void main_out_of_the_way(void *p) {
+    (void)p;
+    if (!nwins || !wins[0].sdl) return;
+    SDL_SetWindowFullscreen(wins[0].sdl, false);
+    SDL_MinimizeWindow(wins[0].sdl);
+    SDL_ShowCursor();
+}
+/* before an error box (fatal): leave full screen and minimize the game window; does not wait for it */
+void ui_out_of_the_way(void) { SDL_RunOnMainThread(main_out_of_the_way, NULL, false); SDL_Delay(300); }
 static int cursor_count;   /* the game's ShowCursor counter: hidden while < 0 */
 static void main_cursor_show(void *p) { SDL_ShowCursor(); }
 static void main_cursor_hide(void *p) { SDL_HideCursor(); }
@@ -257,8 +266,39 @@ static void inject(uint64_t ms) {
         {34000, 4, SDL_SCANCODE_Q, 1}, {34200, 4, SDL_SCANCODE_Q, 0},    /* press Q */
         {45000, 6, 0, 0},
     };
+    /* NFS_INJECT=8: menu smoothness check: quick race screen, the next car six times (each loads a model), options */
+    static const Step script8[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
+        {25000, 0, 560, 460}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick race */
+#define NEXTCAR(t) {t, 0, 538, 96}, {t + 300, 1, 1, 0}, {t + 500, 1, 0, 0}, {t + 1300, 2, SDL_SCANCODE_DOWN, 0}, {t + 1700, 2, SDL_SCANCODE_RETURN, 0}
+        NEXTCAR(29000), NEXTCAR(33000), NEXTCAR(37000), NEXTCAR(41000), NEXTCAR(45000), NEXTCAR(49000),
+#undef NEXTCAR
+        {54000, 0, 839, 819}, {54300, 1, 1, 0}, {54500, 1, 0, 0},      /* options... */
+        {58000, 0, 403, 21}, {58300, 1, 1, 0}, {58500, 1, 0, 0},       /* a tab of the options screen */
+        {62000, 6, 0, 0},
+    };
+    /* NFS_INJECT=9: quick knockout: single player, quick knockout, RACE (a crash report from an M1 Air) */
+    static const Step script9[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 403, 96}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* singleplayer */
+        {25000, 0, 560, 502}, {25300, 1, 1, 0}, {25500, 1, 0, 0},      /* quick knockout */
+        {29000, 0, 623, 819}, {29300, 1, 1, 0}, {29500, 1, 0, 0},      /* RACE */
+        {33000, 4, SDL_SCANCODE_UP, 1},                                  /* throttle held */
+        {70000, 6, 0, 0},
+    };
+    /* NFS_INJECT=10: evolution: main menu "evolution...", then RACE on the next screens (a hang report from an M1 Air) */
+    static const Step script10[] = {
+        {18000, 0, 561, 702}, {18300, 1, 1, 0}, {18500, 1, 0, 0},      /* continue (profile) */
+        {22000, 0, 76, 224}, {22300, 1, 1, 0}, {22500, 1, 0, 0},       /* evolution... */
+        {27000, 0, 623, 819}, {27300, 1, 1, 0}, {27500, 1, 0, 0},      /* RACE */
+        {31000, 0, 623, 819}, {31300, 1, 1, 0}, {31500, 1, 0, 0},      /* RACE */
+        {35000, 0, 623, 819}, {35300, 1, 1, 0}, {35500, 1, 0, 0},      /* RACE */
+        {40000, 4, SDL_SCANCODE_UP, 1},
+        {80000, 6, 0, 0},
+    };
     static const Step *sc; static int nsc;
-    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '5') { sc = script5; nsc = sizeof script5 / sizeof *script5; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else { sc = script; nsc = sizeof script / sizeof *script; } }
+    if (!sc) { const char *e = getenv("NFS_INJECT"); if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else if (e && *e == '2') { sc = script2; nsc = sizeof script2 / sizeof *script2; } else if (e && *e == '3') { sc = script3; nsc = sizeof script3 / sizeof *script3; } else if (e && *e == '4') { sc = script4; nsc = sizeof script4 / sizeof *script4; } else if (e && *e == '5') { sc = script5; nsc = sizeof script5 / sizeof *script5; } else if (e && *e == '6') { sc = script6; nsc = sizeof script6 / sizeof *script6; } else if (e && *e == '7') { sc = script7; nsc = sizeof script7 / sizeof *script7; } else if (e && *e == '8') { sc = script8; nsc = sizeof script8 / sizeof *script8; } else if (e && *e == '9') { sc = script9; nsc = sizeof script9 / sizeof *script9; } else if (e && *e == '1' && e[1] == '0') { sc = script10; nsc = sizeof script10 / sizeof *script10; } else { sc = script; nsc = sizeof script / sizeof *script; } }
 #define script sc
     {   /* NFS_INJECT_FS=1: full screen 8 s after start (any script), as most players run it */
         static int fs = -1;

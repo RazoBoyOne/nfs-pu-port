@@ -100,7 +100,12 @@ static uint32_t wait_many(CPU *c, uint32_t n, const uint32_t *hs, bool all, uint
     return r;
 }
 static void timelog(const char *api, uint32_t caller);
-K(WaitForSingleObject) { timelog(a[1] ? "WaitForSingleObject(timeout)" : "WaitForSingleObject(0)", rd32(c->r[ESP])); return wait_many(c, 1, &a[0], false, a[1]); }
+extern _Atomic uint64_t stat_sleep_ns, stat_wait_ns; extern _Atomic uint32_t stat_sleep_caller, stat_wait_caller; extern _Atomic int stat_sleeps;
+K(WaitForSingleObject) { timelog(a[1] ? "WaitForSingleObject(timeout)" : "WaitForSingleObject(0)", rd32(c->r[ESP]));
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); uint32_t r = wait_many(c, 1, &a[0], false, a[1]);
+    uint64_t d = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; extern _Atomic uint64_t stat_wait_ns; extern _Atomic uint32_t stat_wait_caller;
+    extern CPU *volatile glide_cpu; if (c == glide_cpu && d > 2000000) { stat_wait_ns += d; stat_wait_caller = rd32(c->r[ESP]); }
+    return r; }
 K(WaitForMultipleObjectsEx) { return wait_many(c, a[0], (const uint32_t *)(MEM + a[1]), a[2], a[3]); }
 
 K(CreateEventA) {
@@ -246,8 +251,27 @@ K(GetCurrentThreadId) { return cur_tid(c); }
 K(GetCurrentProcess) { return 0xffffffffu; }
 K(GetCurrentProcessId) { return 0x42; }
 K(DuplicateHandle) { if (a[3]) wr32(a[3], a[1]); return 1; }
-K(Sleep) { timelog(a[0] ? "Sleep(n)" : "Sleep(0)", rd32(c->r[ESP])); if (a[0]) usleep(a[0] * 1000u); else sched_yield(); return 0; }
-K(SleepEx) { if (a[0]) usleep(a[0] * 1000u); else sched_yield(); return 0; }
+/* Sleep(n) / SleepEx(n). Sleep(1) is how the game polls for work of its other threads (it waits for each
+   file of a car or a track this way: hundreds per menu change); a millisecond each made those waits
+   visible as hitches, as on the original. 1 ms sleeps 0.1 ms here (NFS_SLEEP1=1 keeps 1 ms); Windows does
+   not promise the length of a sleep either. */
+static void guest_sleep(uint32_t ms) {
+    static int full = -1; if (full < 0) full = getenv("NFS_SLEEP1") != NULL;
+    if (!ms) sched_yield();
+    else if (ms == 1 && !full) usleep(100);
+    else usleep(ms * 1000u);
+}
+/* time the game spends sleeping or waiting, per frame (spike log); the caller of the longest */
+_Atomic uint64_t stat_sleep_ns, stat_wait_ns; _Atomic uint32_t stat_sleep_caller, stat_wait_caller; _Atomic int stat_sleeps;
+K(Sleep) { timelog(a[0] ? "Sleep(n)" : "Sleep(0)", rd32(c->r[ESP]));
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    guest_sleep(a[0]);
+    extern CPU *volatile glide_cpu; if (c == glide_cpu) { stat_sleep_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; stat_sleeps++; stat_sleep_caller = rd32(c->r[ESP]); }
+    return 0; }
+K(SleepEx) { uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    guest_sleep(a[0]);
+    extern CPU *volatile glide_cpu; if (c == glide_cpu) { stat_sleep_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; stat_sleeps++; stat_sleep_caller = rd32(c->r[ESP]); }
+    return 0; }
 K(ExitProcess) { LOG("ExitProcess(%u)", a[0]); fflush(stdout); exit(a[0]); }
 K(TerminateProcess) { LOG("TerminateProcess(%u)", a[1]); exit(a[1]); }
 
@@ -298,7 +322,14 @@ static void cs_leave(CS *x, uint32_t tid) {
 }
 K(InitializeCriticalSection) { memset(MEM + a[0], 0, 24); cs_get(a[0]); return 0; }
 K(DeleteCriticalSection) { return 0; }
-K(EnterCriticalSection) { cs_enter(cs_get(a[0]), cur_tid(c)); return 0; }
+_Atomic uint64_t stat_cs_ns; _Atomic int stat_cs, stat_cs_waits;   /* spike log: time in EnterCriticalSection on the drawing thread */
+K(EnterCriticalSection) {
+    extern CPU *volatile glide_cpu;
+    if (c != glide_cpu) { cs_enter(cs_get(a[0]), cur_tid(c)); return 0; }
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    cs_enter(cs_get(a[0]), cur_tid(c));
+    uint64_t d = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; stat_cs_ns += d; stat_cs++; if (d > 20000) stat_cs_waits++;
+    return 0; }
 K(LeaveCriticalSection) { cs_leave(cs_get(a[0]), cur_tid(c)); return 0; }
 K(InterlockedIncrement) { return atomic_fetch_add((_Atomic uint32_t *)(MEM + a[0]), 1) + 1; }
 K(InterlockedDecrement) { return atomic_fetch_sub((_Atomic uint32_t *)(MEM + a[0]), 1) - 1; }
@@ -306,8 +337,11 @@ K(InterlockedDecrement) { return atomic_fetch_sub((_Atomic uint32_t *)(MEM + a[0
 /* ---------------- memory ---------------- */
 K(HeapCreate) { return 0x00150000; }
 K(HeapDestroy) { return 1; }
-K(HeapAlloc) { return gheap_alloc(a[2], a[1] & 8); }
-K(HeapFree) { gheap_free(a[2]); return 1; }
+_Atomic uint64_t stat_heap_ns; _Atomic int stat_heap;   /* spike log: guest heap calls on the drawing thread */
+#define HEAPT(expr) ({ extern CPU *volatile glide_cpu; uint64_t t0_ = c == glide_cpu ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0; \
+    __auto_type r_ = (expr); if (t0_) { stat_heap_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0_; stat_heap++; } r_; })
+K(HeapAlloc) { return HEAPT(gheap_alloc(a[2], a[1] & 8)); }
+K(HeapFree) { return HEAPT((gheap_free(a[2]), 1u)); }
 K(HeapReAlloc) {
     if (a[1] & 0x10) {  /* HEAP_REALLOC_IN_PLACE_ONLY */
         return a[3] <= rd32(a[2] - 16) ? gheap_realloc(a[2], a[3], a[1] & 8) : 0;
@@ -677,7 +711,15 @@ static F *fobj(uint32_t h) { Handle *x = handle_get(h); return x && x->kind == H
 static uint32_t errno_to_win(void) {
     return errno == ENOENT ? E_FILE_NOT_FOUND : errno == ENOTDIR ? E_PATH_NOT_FOUND : errno == EEXIST ? E_FILE_EXISTS : E_ACCESS;
 }
+static uint32_t CreateFileA_inner(CPU *c, const uint32_t *a);
 K(CreateFileA) {
+    extern _Atomic int stat_opens; extern _Atomic uint64_t stat_open_ns; stat_opens++;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint32_t r = CreateFileA_inner(c, a);
+    stat_open_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
+    return r;
+}
+static uint32_t CreateFileA_inner(CPU *c, const uint32_t *a) {
     const char *g = gstr(a[0]);
     if (!strncasecmp(g, "\\\\.\\", 4) || !strncasecmp(g, "COM", 3)) { set_last_error(E_FILE_NOT_FOUND); return INVALID; }
     char p[2048]; host_path(g, p, sizeof p);
@@ -701,11 +743,15 @@ K(CreateFileA) {
     set_last_error(0);
     return handle_new(H_FILE, f);
 }
+/* file work per frame for the spike log (metal.m, NFS_FPS): reads, bytes, time in read(), files opened */
+_Atomic uint64_t stat_read_ns, stat_read_bytes, stat_open_ns; _Atomic int stat_reads, stat_opens;
 K(ReadFile) {
     if (a[0] == 0x10) { if (a[3]) wr32(a[3], 0); return 1; }
     F *f = fobj(a[0]);
     if (!f) { set_last_error(E_INVALID_HANDLE); return 0; }
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     ssize_t n = read(f->fd, MEM + a[1], a[2]);
+    stat_read_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0; stat_reads++; if (n > 0) stat_read_bytes += (uint64_t)n;
     if (a[3]) wr32(a[3], n < 0 ? 0 : n);
     return n >= 0;
 }

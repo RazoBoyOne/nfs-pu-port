@@ -63,17 +63,18 @@ static inline void wr16p(uint32_t a, uint16_t v) { memcpy(MEM + a, &v, 2); }
 static inline void wr32p(uint32_t a, uint32_t v) { memcpy(MEM + a, &v, 4); }
 static inline void wr64p(uint32_t a, uint64_t v) { memcpy(MEM + a, &v, 8); }
 #ifdef GUEST_TSO
-/* x86 memory order on ARM: every load is an acquire (ldapr), every store a release (stlr). These
-   fault when they cross a 16-byte line, so such accesses use a plain access and a barrier. */
+/* x86 memory order on ARM: every load is an acquire (ldapr), every store a release (stlr). Only naturally
+   aligned accesses use them (an unaligned one needs FEAT_LSE2, and faults across a 16-byte line even
+   with it); the others are a plain access and a barrier. */
 #define TSO_RD(name, T, n) static inline T name(uint32_t a) { T v; \
-    if (__builtin_expect((a & 15) + n <= 16, 1)) { \
+    if (__builtin_expect((a & (n - 1)) == 0, 1)) { \
         if (n == 1) { uint32_t w; __asm__ volatile("ldaprb %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
         if (n == 2) { uint32_t w; __asm__ volatile("ldaprh %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
         if (n == 4) { uint32_t w; __asm__ volatile("ldapr %w0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
         uint64_t w; __asm__ volatile("ldapr %x0, [%1]" : "=r"(w) : "r"(MEM + a) : "memory"); return (T)w; } \
     memcpy(&v, MEM + a, n); __asm__ volatile("dmb ishld" ::: "memory"); return v; }
 #define TSO_WR(name, T, n) static inline void name(uint32_t a, T v) { \
-    if (__builtin_expect((a & 15) + n <= 16, 1)) { \
+    if (__builtin_expect((a & (n - 1)) == 0, 1)) { \
         if (n == 1) __asm__ volatile("stlrb %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \
         else if (n == 2) __asm__ volatile("stlrh %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \
         else if (n == 4) __asm__ volatile("stlr %w0, [%1]" :: "r"((uint32_t)v), "r"(MEM + a) : "memory"); \

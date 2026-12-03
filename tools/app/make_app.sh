@@ -12,8 +12,7 @@ STANDALONE=0; METAL=0
 for a in "$@"; do case "$a" in --name=*) NAMEOPT="${a#--name=}";; --standalone) STANDALONE=1;; --metal) METAL=1;; esac; done
 NAME="NFS Porsche"; ID=local.nfspu.native; ENV=""
 if [ $METAL = 1 ]; then
-  NAME="NFS Porsche (Metal)"; ID=local.nfspu.native.metal
-  ENV="<key>LSEnvironment</key><dict><key>NFS_RENDERER</key><string>metal</string></dict>"
+  NAME="NFS Porsche (Metal)"; ID=local.nfspu.native.metal   # Metal is the default now; kept for old scripts
 fi
 [ -n "$NAMEOPT" ] && NAME="$NAMEOPT"     # --name=...: another bundle name, the usual one is left alone
 APP="build/$NAME.app"
@@ -59,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>CFBundleExecutable</key><string>nfspu</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>1.0.1</string>
   <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

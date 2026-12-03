@@ -197,7 +197,33 @@ static void hud_draw(int ww, int wh, float frame_ms) {
 }
 extern volatile float stat_cpu, stat_gpu, stat_game_w, stat_sys_w;
 static void LOG_FPS(double f);
+/* Hang watchdog: when no frame was shown for 15 s (after the first one), the state of every thread is
+   written once with /usr/bin/sample to ~/Library/Logs/nfspu-hang.txt, for a report from another Mac.
+   NFS_NO_WATCHDOG=1 turns it off. */
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static _Atomic uint64_t last_frame_ns;
+static void *watchdog(void *p) {
+    (void)p;
+    for (;;) {
+        sleep(1);
+        uint64_t t = last_frame_ns, now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (!t || now - t < 15000000000ull) continue;
+        char pid[16], out[1100]; snprintf(pid, sizeof pid, "%d", getpid());
+        snprintf(out, sizeof out, "%s/Library/Logs/nfspu-hang.txt", getenv("HOME") ? getenv("HOME") : "/tmp");
+        LOG("no frame for %.0f s: writing the threads' state to %s", (now - t) / 1e9, out);
+        char *argv[] = {"/usr/bin/sample", pid, "3", "-mayDie", "-file", out, NULL};
+        pid_t c; extern char **environ;
+        if (posix_spawn(&c, argv[0], NULL, NULL, argv, environ) == 0) { int st; waitpid(c, &st, 0); LOG("hang report written"); }
+        return NULL;   /* once */
+    }
+}
 void present_count_fps(void) {
+    {   static int started;
+        last_frame_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (!started) { started = 1; if (!getenv("NFS_NO_WATCHDOG")) { pthread_t w; pthread_create(&w, NULL, watchdog, NULL); pthread_detach(w); } }
+    }
     static __thread uint64_t t0; static __thread int n;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!t0) t0 = now;

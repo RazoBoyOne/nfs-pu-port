@@ -183,6 +183,8 @@ static id<MTLBuffer> ring[FRAMES];
 static int frame_ix; static size_t ring_off;
 static bool ready;
 static RbState st; static bool st_valid, st_bound;
+/* per-frame counters for the spike log (NFS_FPS): new pipelines, texture allocations/uploads, ordered uploads, waits */
+int mt_new_pipes, mt_tex_allocs, mt_tex_uploads, mt_ordered, mt_waits;
 
 static void main_make_layer(void *p) {
     SDL_MetalView v = SDL_Metal_CreateView(main_sdl_window());
@@ -335,6 +337,7 @@ static id<MTLRenderPipelineState> pipe_for(const RbState *s) {
     Pipe *p = &pipes[npipe++];
     memcpy(p->key, s->key, sizeof p->key); memcpy(p->blend, s->blend, sizeof p->blend); p->mask = mask;
     p->ps = make_pipe(f_vs, fs, s->blend, mask, false);
+    mt_new_pipes++;
     if (npipe % 16 == 0) LOG("Glide: %d Metal pipelines", npipe);
     return p->ps;
 }
@@ -401,13 +404,15 @@ static void mt_tex_alloc(int id, int w, int h, int levels) {
     d.storageMode = MTLStorageModeShared;
     d.usage = MTLTextureUsageShaderRead;
     x->t = [dev newTextureWithDescriptor:d];   /* a new object: work still using the old one keeps it */
+    mt_tex_allocs++;
     x->max_level = 0;
     x->used = 0;
 }
 static void mt_tex_upload(int id, int level, int y, int w, int h, const uint8_t *rgba) {
     MTex *x = &mtex[id];
     if (!x->t || level >= (int)x->t.mipmapLevelCount) return;
-    if (tex_busy(x)) upload_ordered(x->t, level, 0, y, w, h, rgba, 4);
+    mt_tex_uploads++;
+    if (tex_busy(x)) { mt_ordered++; upload_ordered(x->t, level, 0, y, w, h, rgba, 4); }
     else [x->t replaceRegion:MTLRegionMake2D(0, y, w, h) mipmapLevel:level withBytes:rgba bytesPerRow:(NSUInteger)w * 4];
 }
 static void mt_tex_levels(int id, int max_level) { mtex[id].max_level = max_level; st_bound = false; }
@@ -525,7 +530,7 @@ static void read_target_rgba(uint8_t *rgba) {   /* bottom row first, like glRead
     [be copyFromTexture:tgt_color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(tgt_w, tgt_h, 1)
                toBuffer:b destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * tgt_h];
     [be endEncoding];
-    [cb commit]; [cb waitUntilCompleted];
+    [cb commit]; [cb waitUntilCompleted]; mt_waits++;
     new_cb();
     const uint8_t *src = b.contents;
     for (int y = 0; y < tgt_h; y++) memcpy(rgba + (size_t)y * row, src + (size_t)(tgt_h - 1 - y) * row, row);
@@ -572,7 +577,9 @@ static bool pacing(void) {   /* NFS_PACE=0 turns the present pacing off */
     if (on < 0) { const char *e = getenv("NFS_PACE"); on = !(e && *e == '0'); pres_sem = dispatch_semaphore_create(0); }
     return on;
 }
+double mt_present_ms;
 static void mt_present(void) {
+    uint64_t present_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     setup();
     @autoreleasepool {
         end_pass();
@@ -593,6 +600,19 @@ static void mt_present(void) {
         if (layer.displaySyncEnabled != vs) layer.displaySyncEnabled = vs;
         static uint64_t last_present;
         uint64_t tnow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        {   /* debug (NFS_FPS): what happened in a frame that took more than 1.5 refreshes */
+            static int dbg = -1; if (dbg < 0) dbg = getenv("NFS_FPS") != NULL;
+            float ms = last_present ? (tnow - last_present) / 1e6f : 0;
+            extern int glide_frame_ticks;
+            extern _Atomic uint64_t stat_read_ns, stat_read_bytes, stat_open_ns; extern _Atomic int stat_reads, stat_opens; extern uint64_t stat_tex_ns; extern _Atomic uint64_t stat_sleep_ns, stat_wait_ns; extern _Atomic uint32_t stat_sleep_caller, stat_wait_caller; extern _Atomic int stat_sleeps; extern _Atomic uint64_t stat_cs_ns; extern _Atomic int stat_cs, stat_cs_waits; extern _Atomic uint64_t stat_heap_ns; extern _Atomic int stat_heap;
+            extern double mt_present_ms;   /* time inside the previous present (waiting for the GPU or the display) */
+            if (dbg && ms > (present_lock60_now() ? 25.0f : 12.5f))
+                LOG("spike %.1f ms (previous present %.1f): ticks %d, new pipelines %d, textures new %d / uploaded %d (ordered %d), GPU waits %d, files opened %d (%.1f ms), reads %d (%llu KB, %.1f ms), textures %.1f ms, Sleep %d calls %.1f ms (last from %#x), waits >2 ms %.1f ms (from %#x), locks %d (%.1f ms, %d over 20 us), heap %d (%.1f ms)",
+                    ms, mt_present_ms, glide_frame_ticks, mt_new_pipes, mt_tex_allocs, mt_tex_uploads, mt_ordered, mt_waits,
+                    stat_opens, stat_open_ns / 1e6, stat_reads, (unsigned long long)(stat_read_bytes / 1024), stat_read_ns / 1e6, stat_tex_ns / 1e6, stat_sleeps, stat_sleep_ns / 1e6, stat_sleep_caller, stat_wait_ns / 1e6, stat_wait_caller, stat_cs, stat_cs_ns / 1e6, stat_cs_waits, stat_heap, stat_heap_ns / 1e6);
+            stat_read_ns = 0; stat_read_bytes = 0; stat_reads = 0; stat_opens = 0; stat_open_ns = 0; stat_tex_ns = 0; stat_sleep_ns = 0; stat_sleeps = 0; stat_wait_ns = 0; stat_cs = 0; stat_cs_ns = 0; stat_cs_waits = 0; stat_heap = 0; stat_heap_ns = 0;
+            mt_new_pipes = mt_tex_allocs = mt_tex_uploads = mt_ordered = mt_waits = 0;
+        }
         hud_update(last_present ? (tnow - last_present) / 1e6f : 0);
         last_present = tnow;
         bool test_hidden(void);
@@ -694,6 +714,7 @@ static void mt_present(void) {
         }
         present_count_fps();
         dispatch_semaphore_wait(frames_sem, DISPATCH_TIME_FOREVER);
+        mt_present_ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - present_t0) / 1e6;
         frame_ix = (frame_ix + 1) % FRAMES; ring_off = 0;
         new_cb();
         st_bound = false;

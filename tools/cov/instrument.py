@@ -12,7 +12,7 @@ if blocks:
             if m: targets.add(m.group(1))
 out = ['#include <stdint.h>', 'void cov_hit(uint32_t);']
 for l in src:
-    m = re.match(r'^void f_([0-9a-f]{8})\(CPU \*c\) \{$', l)
+    m = re.match(r'^(?:static )?void f_([0-9a-f]{8})(?:_body)?\(CPU \*(?:restrict )?c\) \{$', l)
     if m: out.append(l + f' cov_hit(0x{m.group(1)}u);'); continue
     m = re.match(r'^L_([0-9a-f]+): ', l)
     if m and m.group(1) in targets: l = f'L_{m.group(1)}: cov_hit(0x{m.group(1)}u); ' + l[len(m.group(0)):]

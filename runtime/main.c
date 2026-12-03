@@ -43,6 +43,10 @@ void fatal(const char *fmt, ...) {
     /* visible to the player too, with where the log is */
     char box[1400];
     snprintf(box, sizeof box, "%s\n\nLog: ~/Library/Logs/nfspu.log", msg);
+    {   /* the box must not open behind a full-screen game window (it looked like a frozen black screen) */
+        void ui_out_of_the_way(void);
+        ui_out_of_the_way();
+    }
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed: Porsche (native) stopped", box, NULL);
     _exit(1);
 }
@@ -365,7 +369,9 @@ const char *host_path(const char *g, char *out, size_t n) {
     for (; *g && j < sizeof tmp - 1; g++) tmp[j++] = *g == '\\' ? '/' : *g;
     tmp[j] = 0;
     /* saves go to the user folder when there is one (app bundle: the bundle stays unmodified) */
-    if (USER_DIR[0] && !strncasecmp(tmp, "SaveData", 8) && (tmp[8] == '/' || !tmp[8]))
+    if (USER_DIR[0] && !strcasecmp(tmp, "fe_out.txt"))   /* the game's log of the last race: written, so not in the bundle */
+        snprintf(out, n, "%s/fe_out.txt", USER_DIR);
+    else if (USER_DIR[0] && !strncasecmp(tmp, "SaveData", 8) && (tmp[8] == '/' || !tmp[8]))
         snprintf(out, n, "%s/SaveData%s", USER_DIR, tmp + 8);
     else
         snprintf(out, n, "%s/%s", GAME_DIR, tmp);
@@ -550,8 +556,8 @@ int main(int argc, char **argv) {
             char sd[1100]; snprintf(sd, sizeof sd, "%s/SaveData", USER_DIR);
             struct stat st;
             if (stat(sd, &st)) {
-                char cmd[3300];
-                snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cp -R '%s/SaveData' '%s/'", USER_DIR, GAME_DIR, USER_DIR);
+                char cmd[4400];
+                snprintf(cmd, sizeof cmd, "mkdir -p '%s' && cp -R '%s/SaveData' '%s/' && chmod -R u+w '%s/SaveData'", USER_DIR, GAME_DIR, USER_DIR, USER_DIR);
                 if (system(cmd)) fatal("Cannot create the save folder %s", sd);
             }
             snprintf(SAVE_DIR, sizeof SAVE_DIR, "%s", sd);
