@@ -2,9 +2,30 @@
 
 ## v1.0.5 (2026-12-03)
 
+### The port now renders with Metal
+
+Since 1.0.4 the game is drawn through **Metal**, Apple's own graphics API, instead of OpenGL, which Apple
+deprecated years ago. Metal is the only supported renderer; the OpenGL backend stays in the code for debugging
+and comparison only (`NFS_RENDERER=gl`).
+
 ### Fixed
 
 - Thin dark lines across 2D menu images (track map, movie windows) and a seam in the middle of menu panels.
+
+<details>
+<summary>Версия на русском</summary>
+
+### Порт переехал на Metal
+
+Начиная с 1.0.4 игра рисуется через **Metal**, собственный графический API Apple, а не через OpenGL, который
+Apple давно объявила устаревшим. Поддерживается только Metal; OpenGL остался в коде лишь для отладки и
+сравнения (`NFS_RENDERER=gl`).
+
+### Исправлено
+
+- Тонкие тёмные линии на 2D-картинках меню (карта трассы, окна с роликами) и шов посередине панелей меню.
+
+</details>
 
 ## v1.0.4 (2026-12-03)
 
@@ -17,7 +38,7 @@
 
 ### Changed
 
-- **Metal is the only renderer.**
+- **Rendering moved from OpenGL to Metal**; OpenGL is kept for debugging only.
 - Menus load much faster: the first menu ~0.3 s instead of ~2.3 s, changing cars ~0.07 s instead of up to ~0.6 s.
 - When the game hangs, it writes `~/Library/Logs/nfspu-hang.txt` for bug reports; error messages no longer hide behind the game window.
 - Settings and `fe_out.txt` are kept in the user folder, so the app also works from a read-only location.
@@ -34,7 +55,7 @@
 
 ### Изменено
 
-- **Только Metal.**
+- **Рендер переехал с OpenGL на Metal**; OpenGL остался только для отладки.
 - Меню загружаются намного быстрее: первое меню ~0,3 с вместо ~2,3 с, смена машины ~0,07 с вместо до ~0,6 с.
 - При зависании игра пишет `~/Library/Logs/nfspu-hang.txt` для отчёта; окна ошибок больше не прячутся за игрой.
 - Настройки и `fe_out.txt` хранятся в папке пользователя: приложение работает и из папки только для чтения.

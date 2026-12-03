@@ -16,6 +16,7 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 
 - **Runs natively on Apple Silicon.** 85–90 FPS with 7 opponents on an M5 Pro, about 2 W of CPU power for the game itself.
 - **Widescreen.** The game's wide mode is reshaped to your display, so there are no side bars, and the game draws its own HUD for that shape.
+- **Metal rendering.** The game's 3dfx Glide graphics are drawn with Apple's Metal (since 1.0.4; OpenGL before).
 - **Sharp rendering.** The 3D is drawn at the window's full Retina resolution, whatever resolution the game itself runs at.
 - **Smooth frame pacing.** An even 60 FPS lock in races, while menus run at the display's refresh rate.
 - **Better sound.** Audio is mixed at the output device's own rate (48 kHz) with cubic interpolation.
@@ -40,8 +41,7 @@ The dimensions shown in the game's settings control the layout of the HUD and me
 | Cmd+L | Toggle the 60 FPS lock                  |
 | Cmd+F | Toggle full screen                      |
 
-Everything else is the game's own controls (keyboard, mouse, gamepad), configured in its options menu.
-Keyboard remapping was fixed in v0.93. You can change key bindings from the in-game Controls menu.
+Everything else is the game's own controls (keyboard, mouse, gamepad); key bindings are changed in the in-game Controls menu.
 
 ## How it works
 
@@ -94,4 +94,7 @@ Rendering is Metal; the OpenGL backend is kept for debugging only (`NFS_RENDERER
 
 Menus, races with opponents, the cockpit view, replays and saves work; not every track and mode has been played through yet.
 One player reported a blank screen in a quick race before the first Evolution race; it has not been reproduced.
-Work in progress: polishing, then HD texture replacement and higher frame rates.
+Runs on macOS 13 and newer (Apple Silicon only).
+
+Next steps: a builder that makes the app from your own copy of the game, online multiplayer, then visuals
+(anti-aliasing, HD textures) and mods.
