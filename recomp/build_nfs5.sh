@@ -6,6 +6,7 @@
 # Run again after changing nfs5.ini (nfs5.dll patches the game according to it).
 set -e
 cd "$(dirname "$0")/.."
+. tools/build_env.sh
 PY=tools/venv/bin/python
 GAME="NFS PU/Need For Speed - Porsche Unleashed"
 CFLAGS="-O2 -frounding-math -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-function"

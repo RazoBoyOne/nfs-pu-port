@@ -20,10 +20,12 @@ GAME="$(cd "NFS PU/Need For Speed - Porsche Unleashed" && pwd)"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "${NFSPU_BIN:-build/nfspu}" "$APP/Contents/MacOS/nfspu"
 strip -S "$APP/Contents/MacOS/nfspu" 2>/dev/null   # no debug paths (they hold the user name); function names stay
-SDL="$(brew --prefix sdl3)/lib/libSDL3.0.dylib"
+. tools/build_env.sh
+SDL="$SDL_PREFIX/lib/libSDL3.0.dylib"
 cp "$SDL" "$APP/Contents/Frameworks/"
 install_name_tool -change "$SDL" @rpath/libSDL3.0.dylib "$APP/Contents/MacOS/nfspu"
 install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/nfspu" 2>/dev/null || true
+install_name_tool -delete_rpath "$SDL_PREFIX/lib" "$APP/Contents/MacOS/nfspu" 2>/dev/null || true   # only the bundled SDL3 (and no build path inside)
 install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib"
 if [ $STANDALONE = 1 ]; then
   ditto "$GAME" "$APP/Contents/Resources/game"
@@ -58,9 +60,9 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>CFBundleExecutable</key><string>nfspu</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.3</string>
+  <key>CFBundleShortVersionString</key><string>1.0.4</string>
   <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD)</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
   <key>GCSupportsControllerUserInteraction</key><true/>

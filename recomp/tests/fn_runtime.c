@@ -12,6 +12,9 @@ _Thread_local int64_t x87_box[64];
 _Thread_local uint32_t x87_box_n;
 _Thread_local uint32_t eflags_id;   /* EFLAGS.ID (cpu.h) */
 
+/* used by gen.py CACHED functions */
+uint64_t rt_now_ns(void) { return 0; }
+void rt_cached_note(uint32_t fn, uint32_t v, uint64_t ns) { (void)fn; (void)v; (void)ns; }
 const GuestFunc *GUEST_FUNCS;
 unsigned GUEST_FUNCS_COUNT;
 static sigjmp_buf jb;

@@ -270,7 +270,14 @@ static void setup(void) {
     }
     NSError *err = nil;
     MTLCompileOptions *o = [MTLCompileOptions new];
-    o.mathMode = MTLMathModeSafe;   /* no fast-math reassociation: same results as the GL program */
+    /* no fast-math reassociation: same results as the GL program (mathMode is macOS 15+; before, fastMathEnabled) */
+    if (@available(macOS 15.0, *)) o.mathMode = MTLMathModeSafe;
+    else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        o.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
     lib = [dev newLibraryWithSource:MSL options:o error:&err];
     if (!lib) fatal("Metal shaders: %s", err.localizedDescription.UTF8String);
     f_vs = fn(@"vs_glide"); f_vs_quad = fn(@"vs_quad"); f_clear = fn(@"fs_clear"); f_tex = fn(@"fs_tex"); f_tex_keyed = fn(@"fs_tex_keyed");
