@@ -1,0 +1,121 @@
+#!/bin/bash
+# Builds "NFS Porsche.app" from your own copy of Need for Speed: Porsche Unleashed.
+#
+#   tools/builder/build_app.sh --game <folder | .iso | .dmg> [--patch <patch 1.06 .zip | folder>] [--out <dir>]
+#
+#   --game   the installed game folder (from a Windows PC, CrossOver, Parallels, another Mac...) or a disc
+#            image; any language. The folder that holds GameData and FEData is found inside.
+#   --patch  Verok's community patch 1.06, needed when the game does not have it yet.
+#   --out    where the app goes (default: ~/Applications).
+#
+# Nothing is downloaded but the build tools: the Python packages capstone and pefile, CMake when it is
+# missing (all from PyPI) and the SDL3 source (GitHub, checksum checked). The game itself is never changed:
+# it is copied to build/builder/game, the patch goes over the copy.
+# Progress lines start with "STEP <n>/<total>"; the builder window shows them.
+set -e
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+TOTAL=7
+step() { echo "STEP $1/$TOTAL $2"; }
+fail() { echo "ERROR $*"; exit 1; }
+
+GAME_IN=""; PATCH_IN=""; OUT="$HOME/Applications"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --game) GAME_IN=$2; shift 2;;
+    --patch) PATCH_IN=$2; shift 2;;
+    --out) OUT=$2; shift 2;;
+    *) fail "unknown option $1";;
+  esac
+done
+[ -n "$GAME_IN" ] || fail "no game given (--game <folder or disc image>)"
+[ -e "$GAME_IN" ] || fail "not found: $GAME_IN"
+JOBS=${JOBS:-$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || sysctl -n hw.ncpu)}
+DATA=recomp/data/nfs5-1.06
+want() { grep " $1\$" $DATA/SHA256SUMS | cut -d' ' -f1; }
+sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+MOUNTS=()
+cleanup() { for m in "${MOUNTS[@]}"; do hdiutil detach -quiet "$m" 2>/dev/null || true; done; }
+trap cleanup EXIT
+
+step 1 "Checking this Mac"
+[ "$(uname -m)" = arm64 ] || fail "this port needs a Mac with Apple silicon (M1 or newer)"
+major=$(sw_vers -productVersion | cut -d. -f1)
+[ "$major" -ge 13 ] || fail "this port needs macOS 13 or newer"
+if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; then
+  xcode-select --install 2>/dev/null || true
+  fail "NEED_CLT Apple's Command Line Tools are missing. macOS is asking to install them: click Install, wait until it finishes, then build again."
+fi
+PY3=$(xcrun --find python3 2>/dev/null || command -v python3) || fail "python3 not found"
+
+step 2 "Preparing the build tools"
+if [ ! -x tools/venv/bin/python ] || ! tools/venv/bin/python -c "import capstone, pefile" 2>/dev/null; then
+  "$PY3" -m venv tools/venv
+  tools/venv/bin/pip install -q --disable-pip-version-check "capstone>=5.0.6,<6" "pefile>=2023.2.7"
+fi
+export PATH="$ROOT/tools/venv/bin:$PATH"
+if [ ! -f build/deps/sdl3/lib/libSDL3.0.dylib ]; then
+  command -v cmake >/dev/null || tools/venv/bin/pip install -q --disable-pip-version-check cmake
+  tools/deps/build_sdl3.sh
+fi
+
+step 3 "Finding the game"
+SRC=$GAME_IN
+case "$GAME_IN" in
+  *.iso|*.ISO|*.dmg|*.DMG|*.cdr|*.CDR)
+    M=$(mktemp -d /tmp/nfspu-disc.XXXXXX)
+    hdiutil attach -readonly -nobrowse -noverify -mountpoint "$M" "$GAME_IN" >/dev/null || fail "macOS can't open this disc image"
+    MOUNTS+=("$M"); SRC=$M;;
+esac
+[ -d "$SRC" ] || fail "neither a folder nor a disc image (.iso, .dmg): $GAME_IN"
+GDIR=$(find "$SRC" -maxdepth 4 -type d -iname GameData 2>/dev/null | while read -r d; do
+         p=$(dirname "$d"); [ -d "$p/FEData" ] && { echo "$p"; break; }; done)
+[ -n "$GDIR" ] || fail "no Porsche Unleashed game files (GameData and FEData) in $GAME_IN"
+echo "game files: $GDIR"
+W=build/builder/game
+rm -rf build/builder; mkdir -p build/builder
+ditto "$GDIR" "$W"
+chmod -R u+w "$W"
+
+step 4 "Checking the community patch 1.06"
+ok_patch() { [ "$(sum_of "$1/nfs5.exe" 2>/dev/null)" = "$(want nfs5.exe)" ] &&
+             [ "$(sum_of "$1/nfs5.dll" 2>/dev/null)" = "$(want nfs5.dll)" ] &&
+             [ "$(sum_of "$1/Drivers/glide3x/voodoo2z.dll" 2>/dev/null)" = "$(want Drivers/glide3x/voodoo2z.dll)" ]; }
+if ok_patch "$W"; then
+  echo "the game already has patch 1.06"
+else
+  [ -n "$PATCH_IN" ] || fail "NEED_PATCH this copy does not have the community patch 1.06 yet: choose the patch (nfs5_pu_patch_1.06.zip)"
+  P=$PATCH_IN
+  if [ -f "$PATCH_IN" ]; then
+    P=build/builder/patch; mkdir -p "$P"
+    ditto -x -k "$PATCH_IN" "$P" 2>/dev/null || fail "can't open the patch archive (a .zip is expected)"
+  fi
+  PD=$(find "$P" -maxdepth 3 -iname nfs5.exe 2>/dev/null | head -1)
+  [ -n "$PD" ] && PD=$(dirname "$PD")
+  [ -n "$PD" ] && ok_patch "$PD" || fail "this is not the community patch 1.06 (its nfs5.exe, nfs5.dll or Glide driver differ)"
+  ditto "$PD" "$W"
+  echo "patch 1.06 installed over the copy"
+fi
+# the port's settings for the patch (the address tables in $DATA belong to them)
+"$PY3" - "$W/nfs5.ini" <<'EOF'
+import sys, re, os
+p = sys.argv[1]; want = {'thrashdriver': 'ThrashDriver=nglide', 'cpulimit': 'CpuLimit=2000'}
+lines = open(p, newline='').read().splitlines() if os.path.exists(p) else []
+out = []
+for l in lines:
+    k = l.split('=', 1)[0].strip().lower()
+    out.append(want.pop(k) if k in want else l)
+out += want.values()
+open(p, 'w', newline='').write('\r\n'.join(out) + '\r\n')
+EOF
+
+step 5 "Translating the game code for Apple silicon"
+NFS_GAME="$ROOT/$W" JOBS=$JOBS PY=tools/venv/bin/python recomp/build_nfs5.sh
+
+step 6 "Building the app"
+mkdir -p "$OUT"
+NFS_GAME="$ROOT/$W" tools/app/make_app.sh --standalone --out="$OUT" | tail -1
+
+step 7 "Cleaning up"
+rm -rf build/builder
+echo "DONE $OUT/NFS Porsche.app"

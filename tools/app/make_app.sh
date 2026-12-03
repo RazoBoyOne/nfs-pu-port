@@ -5,18 +5,22 @@
 #   make_app.sh --standalone  the game files are copied inside: one self-contained app to move to
 #                             another Mac (Apple silicon). Saves then live in
 #                             ~/Library/Application Support/NFS Porsche (new players start clean: no profile is bundled).
+#   --out=<dir>               put the app there instead of build/
+#   NFS_GAME=<dir>            the game folder (default: NFS PU/Need For Speed - Porsche Unleashed)
 # The game files are EA's: an app with them inside is for personal use only, never distribute it.
 set -e
 cd "$(dirname "$0")/../.."
 STANDALONE=0; METAL=0
-for a in "$@"; do case "$a" in --name=*) NAMEOPT="${a#--name=}";; --standalone) STANDALONE=1;; --metal) METAL=1;; esac; done
+for a in "$@"; do case "$a" in --name=*) NAMEOPT="${a#--name=}";; --out=*) OUTDIR="${a#--out=}";; --standalone) STANDALONE=1;; --metal) METAL=1;; esac; done
 NAME="NFS Porsche"; ID=local.nfspu.native; ENV=""
 if [ $METAL = 1 ]; then
   NAME="NFS Porsche (Metal)"; ID=local.nfspu.native.metal   # Metal is the default now; kept for old scripts
 fi
 [ -n "$NAMEOPT" ] && NAME="$NAMEOPT"     # --name=...: another bundle name, the usual one is left alone
-APP="build/$NAME.app"
-GAME="$(cd "NFS PU/Need For Speed - Porsche Unleashed" && pwd)"
+APP="${OUTDIR:-build}/$NAME.app"
+GAME="$(cd "${NFS_GAME:-NFS PU/Need For Speed - Porsche Unleashed}" && pwd)"
+VERSION=1.0.5
+REV=$(git rev-parse --short HEAD 2>/dev/null || cat tools/builder/REVISION 2>/dev/null || echo source)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "${NFSPU_BIN:-build/nfspu}" "$APP/Contents/MacOS/nfspu"
 strip -S "$APP/Contents/MacOS/nfspu" 2>/dev/null   # no debug paths (they hold the user name); function names stay
@@ -60,8 +64,8 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>CFBundleExecutable</key><string>nfspu</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.5</string>
-  <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD)</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$REV</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>

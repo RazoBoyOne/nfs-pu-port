@@ -4,11 +4,17 @@
 #   Porsche.exe -> discover -> generate C -> compile.  Output in build/ (derived from EA's and the
 #   patch author's code: never commit or distribute).
 # Run again after changing nfs5.ini (nfs5.dll patches the game according to it).
+#   NFS_GAME=<dir>     the game folder (default: NFS PU/Need For Speed - Porsche Unleashed)
+#   JOBS=<n>           compile at most n files at a time (default 12)
+#   NFS_FROM_PORSCHE=1 make nfs5.exe's address tables from Porsche.exe and Ghidra's function list
+#                      (ghidra/functions.tsv) instead of taking them from recomp/data/nfs5-1.06
 set -e
 cd "$(dirname "$0")/.."
 . tools/build_env.sh
-PY=tools/venv/bin/python
-GAME="NFS PU/Need For Speed - Porsche Unleashed"
+PY=${PY:-tools/venv/bin/python}
+GAME="${NFS_GAME:-NFS PU/Need For Speed - Porsche Unleashed}"
+JOBS=${JOBS:-12}
+DATA=recomp/data/nfs5-1.06
 CFLAGS="-O2 -frounding-math -ffp-contract=off -Wall -Wno-unused-label -Wno-unused-variable -Wno-unused-function"
 
 compile_dir() {   # gen_dir obj_dir
@@ -16,14 +22,23 @@ compile_dir() {   # gen_dir obj_dir
   n=0
   for f in "$1"/*.c; do
     clang $CFLAGS -c -I recomp/include -I "$1" -o "$2/$(basename "$f" .c).o" "$f" 2>>"$2/errors.log" &
-    n=$((n + 1)); [ $((n % 12)) = 0 ] && wait
+    n=$((n + 1)); [ $((n % JOBS)) = 0 ] && wait
   done
   wait
   if [ -s "$2/errors.log" ]; then echo "COMPILER DIAGNOSTICS in $1:"; head -20 "$2/errors.log"; exit 1; fi
 }
 
-echo "== Porsche.exe discovery (reference for nfs5.exe)"
-[ -f recomp/discovered.json ] || $PY recomp/discover.py "$GAME/Porsche.exe" ghidra/functions.tsv recomp/discovered.json >/dev/null
+sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+want() { grep " $1\$" $DATA/SHA256SUMS | cut -d' ' -f1; }
+if [ "${NFS_FROM_PORSCHE:-0}" = 1 ]; then
+  echo "== Porsche.exe discovery (reference for nfs5.exe)"
+  [ -f recomp/discovered.json ] || $PY recomp/discover.py "$GAME/Porsche.exe" ghidra/functions.tsv recomp/discovered.json >/dev/null
+else
+  echo "== checking the game's code files (community patch 1.06)"
+  for f in nfs5.exe nfs5.dll Drivers/glide3x/voodoo2z.dll; do
+    [ "$(sum_of "$GAME/$f")" = "$(want "$f")" ] || { echo "$f is not the one from the community patch 1.06: install the patch over the game"; exit 1; }
+  done
+fi
 
 echo "== Glide driver (voodoo2z.dll)"
 $PY recomp/discover.py "$GAME/Drivers/glide3x/voodoo2z.dll" - build/voodoo2z.json | grep -E "must be|functions:"
@@ -35,16 +50,25 @@ $PY recomp/discover.py "$GAME/nfs5.dll" - build/nfs5dll.json | grep -E "must be|
 rm -rf build/gen_nfs5dll; $PY recomp/gen.py "$GAME/nfs5.dll" build/nfs5dll.json build/gen_nfs5dll nfs5dll | grep -E "cycles"
 compile_dir build/gen_nfs5dll build/obj_nfs5dll
 
-echo "== extracting nfs5.dll's patches (needs a runtime build that contains nfs5.dll)"
-[ -x build/nfspu ] || runtime/build.sh
-mkdir -p build/patches
-NFS_EXE=nfs5.exe NFS_EXTRACT_PATCHES=build/patches/nfs5.bin NFS_LOGFILE=1 build/nfspu "$GAME" 2>/dev/null || true
+echo "== extracting nfs5.dll's patches (a runtime build with nfs5.dll and without the game code)"
+EXTRACT=1 JOBS=$JOBS runtime/build.sh
+rm -rf build/patches; mkdir -p build/patches
+NFS_EXE=nfs5.exe NFS_EXTRACT_PATCHES=build/patches/nfs5.bin NFS_LOGFILE=1 build/nfspu_extract "$GAME" 2>/dev/null || true
 [ -s build/patches/nfs5.bin ] || { echo "patch extraction failed (see ~/Library/Logs/nfspu.log)"; exit 1; }
 
 echo "== relocations and entry points for nfs5.exe"
-SRC_DISCOVERED=recomp/discovered.json GHIDRA_TSV=ghidra/functions.tsv \
-  $PY recomp/synth_relocs.py "$GAME/Porsche.exe" "$GAME/nfs5.exe" build/nfs5_relocs.json build/patches/nfs5.bin | tail -3
-$PY recomp/nfs5_seeds.py "$GAME" build/patches/nfs5.bin build/nfs5_relocs_functions.tsv build/nfs5_patch_returns.txt
+if [ "${NFS_FROM_PORSCHE:-0}" = 1 ]; then
+  SRC_DISCOVERED=recomp/discovered.json GHIDRA_TSV=ghidra/functions.tsv \
+    $PY recomp/synth_relocs.py "$GAME/Porsche.exe" "$GAME/nfs5.exe" build/nfs5_relocs.json build/patches/nfs5.bin | tail -3
+  $PY recomp/nfs5_seeds.py "$GAME" build/patches/nfs5.bin build/nfs5_relocs_functions.tsv build/nfs5_patch_returns.txt
+else
+  [ "$(sum_of build/patches/nfs5.bin)" = "$(want patches.bin)" ] || {
+    echo "nfs5.dll patched the game differently than expected: nfs5.ini needs ThrashDriver=nglide and CpuLimit=2000"; exit 1; }
+  cp $DATA/relocs.json build/nfs5_relocs.json
+  cp $DATA/relocs_functions.tsv build/nfs5_relocs_functions.tsv
+  cp $DATA/patch_returns.txt build/nfs5_patch_returns.txt
+  echo "tables from $DATA"
+fi
 
 echo "== nfs5.exe"
 export NFS_RELOCS=build/nfs5_relocs.json NFS_PATCH_OVERLAY=build/patches/nfs5.bin NFS_EXTERNAL=10000000-10009000 \
@@ -64,4 +88,4 @@ wait
 unset NFS_RELOCS NFS_PATCH_OVERLAY NFS_EXTERNAL NFS_SECONDARY_SEEDS
 
 echo "== runtime"
-runtime/build.sh
+JOBS=$JOBS runtime/build.sh
