@@ -5,7 +5,9 @@ Makes `NFS Porsche.app` from your own copy of the game. No game files come with 
 - **`NFS Porsche Builder.app`** (`make_builder_app.sh` packages it) is the window: choose the game folder or a disc
   image, add the community patch 1.06 if the game lacks it, press Build. It carries the port's source (as of
   the commit it was made from) and builds in `~/Library/Application Support/NFS Porsche Builder`; the game
-  goes to `~/Applications`.
+  goes to `~/Applications` or a folder the player picks. With "Delete the build files when done" (on by
+  default) that work folder is removed after a successful build; kept, it makes the next build faster.
+  Saves are elsewhere (`~/Library/Application Support/NFS Porsche`) and never touched.
 - **`build_app.sh`** does the work and runs on its own too:
 
   ```sh

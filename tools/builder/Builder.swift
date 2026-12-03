@@ -32,7 +32,15 @@ func isNewer(_ a: String, than b: String) -> Bool {
     return false
 }
 let builderVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-let installedGame = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/NFS Porsche.app")
+let defaultOutput = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+/// Where the builder works: the port's source, its build tools and intermediate files (never the player's saves,
+/// which are in ~/Library/Application Support/NFS Porsche).
+let workDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("NFS Porsche Builder")
+func shortPath(_ u: URL) -> String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    return u.path.hasPrefix(home) ? "~" + u.path.dropFirst(home.count) : u.path
+}
 
 struct Release: Decodable { let tag_name: String; let html_url: String; let body: String? }
 
@@ -53,6 +61,14 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     @Published var error: String?
     @Published var resultApp: URL?
     private var process: Process?
+    /// Where the game app goes, and whether the work folder is deleted after a successful build (kept between runs).
+    @Published var outputDir: URL = UserDefaults.standard.url(forKey: "outputDir") ?? defaultOutput {
+        didSet { UserDefaults.standard.set(outputDir, forKey: "outputDir"); readInstalled() }
+    }
+    @Published var cleanAfter: Bool = UserDefaults.standard.object(forKey: "cleanAfter") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(cleanAfter, forKey: "cleanAfter") }
+    }
+    var installedGame: URL { outputDir.appendingPathComponent("NFS Porsche.app") }
 
     var needsPatch: Bool { if case .folder(let p) = gameState { return !p }; return gameState == .image }
     var canBuild: Bool {
@@ -100,10 +116,15 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
         running = true; progress = 0; stepText = "Starting"; log = ""; error = nil; resultApp = nil
         phaseIndex = -1; phaseBase = 0; skipped = 0; started = Date(); pending = ""; timeLeft = nil
         let fm = FileManager.default
-        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("NFS Porsche Builder")
-        let src = support.appendingPathComponent("source")
-        let out = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let src = workDir.appendingPathComponent("source")
+        let out = outputDir
+        try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        guard fm.isWritableFile(atPath: out.path) else {
+            running = false
+            error = "Can't write to \(shortPath(out)). Choose another folder to install to."
+            return
+        }
+        let clean = cleanAfter
         guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("source") else { return }
         var args = ["-c", """
             set -e
@@ -133,6 +154,7 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                     self.progress = 1; self.stepText = "Done"; self.timeLeft = nil
                     self.resultApp = out.appendingPathComponent("NFS Porsche.app")
                     self.readInstalled()
+                    if clean { try? FileManager.default.removeItem(at: workDir) }
                 } else if self.error == nil {
                     self.error = "The build stopped. The details below show where."
                 }
@@ -368,6 +390,7 @@ struct ContentView: View {
             if let e = m.error {
                 Label(e, systemImage: "xmark.octagon").foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if !m.running && m.resultApp == nil && m.progress == 0 { options }
             HStack {
                 if let app = m.resultApp {
                     Button { NSWorkspace.shared.open(app) } label: { Label("Play", systemImage: "play.fill") }
@@ -379,8 +402,8 @@ struct ContentView: View {
                     Button { m.build() } label: { Text(m.error == nil ? "Build the game" : "Try again").frame(minWidth: 120) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction).controlSize(.large).disabled(!m.canBuild)
-                    Text("Takes a few minutes. The app goes to Applications in your home folder.")
-                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Takes a few minutes.")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
             if !m.log.isEmpty {
@@ -392,6 +415,34 @@ struct ContentView: View {
                 }.font(.callout)
             }
         }
+    }
+
+    var options: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Install to").foregroundColor(.secondary)
+                Image(systemName: "folder").foregroundColor(.secondary)
+                Text(shortPath(m.outputDir)).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if m.outputDir != defaultOutput { Button("Default") { m.outputDir = defaultOutput } }
+                Button("Change…") { pickOutput() }
+            }
+            Toggle("Delete the build files when done", isOn: $m.cleanAfter)
+            Text("They take a few hundred MB. Kept, they make the next build (an update) faster; the game doesn't need them.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+            Divider().padding(.vertical, 2)
+        }
+        .font(.callout)
+    }
+
+    func pickOutput() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.directoryURL = m.outputDir
+        p.prompt = "Install Here"
+        p.message = "Choose where to put NFS Porsche.app"
+        if p.runModal() == .OK, let url = p.url { m.outputDir = url }
     }
 
     func pick(game: Bool) {
