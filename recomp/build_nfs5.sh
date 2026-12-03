@@ -1,5 +1,5 @@
 #!/bin/sh
-# Full rebuild of the game code from the community-patched nfs5.exe + nfs5.dll:
+# Full rebuild of the game code from the community-patched nfs5.exe + nfs5.dll (+ its Glide driver):
 #   recompile nfs5.dll -> run its DllMain on nfs5.exe (patches) -> synthesize relocations from
 #   Porsche.exe -> discover -> generate C -> compile.  Output in build/ (derived from EA's and the
 #   patch author's code: never commit or distribute).
@@ -24,6 +24,11 @@ compile_dir() {   # gen_dir obj_dir
 
 echo "== Porsche.exe discovery (reference for nfs5.exe)"
 [ -f recomp/discovered.json ] || $PY recomp/discover.py "$GAME/Porsche.exe" ghidra/functions.tsv recomp/discovered.json >/dev/null
+
+echo "== Glide driver (voodoo2z.dll)"
+$PY recomp/discover.py "$GAME/Drivers/glide3x/voodoo2z.dll" - build/voodoo2z.json | grep -E "must be|functions:"
+rm -rf build/gen_glide; $PY recomp/gen.py "$GAME/Drivers/glide3x/voodoo2z.dll" build/voodoo2z.json build/gen_glide glide | grep -E "cycles"
+compile_dir build/gen_glide build/obj_glide
 
 echo "== nfs5.dll"
 $PY recomp/discover.py "$GAME/nfs5.dll" - build/nfs5dll.json | grep -E "must be|functions:"

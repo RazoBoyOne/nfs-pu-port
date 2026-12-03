@@ -49,7 +49,7 @@ Keyboard remapping was fixed in v0.93. You can change key bindings from the in-g
 Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ──►  C  ──►  clang (arm64)
    (x86 code)                (functions)        (x86 → C)                          │
                                                                                    ▼
-                    runtime/: Windows APIs, DirectInput, DirectSound, Glide → OpenGL, SDL3
+                    runtime/: Windows APIs, DirectInput, DirectSound, Glide → Metal, SDL3
 ```
 
 - **`recomp/`** is the static recompiler.
@@ -62,7 +62,7 @@ Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ─
   - windows and input through SDL3;
   - the Win32 API subset the game uses;
   - DirectInput and DirectSound;
-  - a Glide 3 implementation on OpenGL (batched draws, a specialized shader per render state).
+  - a Glide 3 implementation on Metal (batched draws, a specialized pipeline per render state; OpenGL kept for debugging).
 - **`recomp/tests/`** checks the translation against the Unicorn CPU emulator, both per instruction and per function on random inputs
   (8132 of 8322 functions match; the rest differ or could not be compared, see `docs/FINDINGS.md`).
 - **`docs/`** holds the plan (`PLAN.md`) and the findings about the game's code (`FINDINGS.md`).
@@ -70,20 +70,23 @@ Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ─
 ## Building
 
 You need:
-- an Apple Silicon Mac;
-- Xcode command-line tools and Homebrew `sdl3`;
+- an Apple Silicon Mac; the build runs on **macOS 13 or newer** (`tools/build_env.sh`);
+- Xcode command-line tools, CMake (to build SDL3 for that macOS version);
 - Python 3 with `capstone` and `pefile` in `tools/venv`;
-- your own copy of the game, with the community "Modern Patch" (`nfs5.exe` + `nfs5.dll`), in `NFS PU/Need For Speed - Porsche Unleashed/`.
+- your own copy of the game, with Verok's community patch 1.06 (its `nfs5.exe`, `nfs5.dll` and
+  `Drivers/glide3x/voodoo2z.dll`), in `NFS PU/Need For Speed - Porsche Unleashed/`.
 
 Then build:
 
 ```sh
-recomp/build_nfs5.sh                 # recompile the game code (output in build/, never committed)
+tools/deps/build_sdl3.sh             # SDL3 3.4.22 from its release source (checksum checked) for macOS 13+
+recomp/build_nfs5.sh                 # recompile the game code and its Glide driver (output in build/, never committed)
 runtime/build.sh                     # link the runtime -> build/nfspu
 tools/app/make_app.sh --standalone   # self-contained build/NFS Porsche.app
 ```
 
 Function discovery for `Porsche.exe` uses a function list exported from Ghidra (`tools/ghidra_scripts/ExportFunctions.java`).
+Rendering is Metal; the OpenGL backend is kept for debugging only (`NFS_RENDERER=gl`).
 
 ## Status
 

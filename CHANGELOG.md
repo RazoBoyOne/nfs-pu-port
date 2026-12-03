@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.0.4 (2026-12-03)
+
+### Fixed
+
+- The app now runs on **macOS 13 and newer**; before, it required macOS 27 (macOS refused to open it, error -10825). Needs testing on older macOS versions.
+- A hang at the start of a race on an M1 MacBook Air (1.0.1).
+- Settings in `nfs5.ini` were ignored (the game looked for `Porsche.ini`).
+- Low frame rate in the menus on 120 Hz displays (1.0.3).
+
+### Changed
+
+- **Metal is the only renderer.**
+- Menus load much faster: the first menu ~0.3 s instead of ~2.3 s, changing cars ~0.07 s instead of up to ~0.6 s.
+- When the game hangs, it writes `~/Library/Logs/nfspu-hang.txt` for bug reports; error messages no longer hide behind the game window.
+- Settings and `fe_out.txt` are kept in the user folder, so the app also works from a read-only location.
+
+<details>
+<summary>Версия на русском</summary>
+
+### Исправлено
+
+- Приложение работает на **macOS 13 и новее**; раньше требовалась macOS 27 (система не открывала его, ошибка -10825). Нужна проверка на старых версиях macOS.
+- Зависание в начале гонки на MacBook Air M1 (1.0.1).
+- Настройки из `nfs5.ini` игнорировались (игра искала `Porsche.ini`).
+- Низкий FPS в меню на экранах 120 Гц (1.0.3).
+
+### Изменено
+
+- **Только Metal.**
+- Меню загружаются намного быстрее: первое меню ~0,3 с вместо ~2,3 с, смена машины ~0,07 с вместо до ~0,6 с.
+- При зависании игра пишет `~/Library/Logs/nfspu-hang.txt` для отчёта; окна ошибок больше не прячутся за игрой.
+- Настройки и `fe_out.txt` хранятся в папке пользователя: приложение работает и из папки только для чтения.
+
+</details>
+
 ## v1.0 (2026-12-01)
 
 ### Fixed
