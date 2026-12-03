@@ -72,13 +72,14 @@ Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ─
 You need:
 - an Apple Silicon Mac; the build runs on **macOS 13 or newer** (`tools/build_env.sh`);
 - Xcode command-line tools, CMake (to build SDL3 for that macOS version);
-- Python 3 with `capstone` and `pefile` in `tools/venv`;
+- Python 3 (`python3`, which the Command Line Tools include) with `capstone` and `pefile` in `tools/venv`;
 - your own copy of the game, with Verok's community patch 1.06 (its `nfs5.exe`, `nfs5.dll` and
   `Drivers/glide3x/voodoo2z.dll`), in `NFS PU/Need For Speed - Porsche Unleashed/`.
 
 Then build:
 
 ```sh
+python3 -m venv tools/venv && tools/venv/bin/pip install capstone pefile   # once
 tools/deps/build_sdl3.sh             # SDL3 3.4.22 from its release source (checksum checked) for macOS 13+
 recomp/build_nfs5.sh                 # recompile the game code and its Glide driver (output in build/, never committed)
 runtime/build.sh                     # link the runtime -> build/nfspu
