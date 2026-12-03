@@ -262,7 +262,10 @@ static void setup(void) {
     dev = MTLCreateSystemDefaultDevice();
     if (!dev) fatal("no Metal device");
     queue = [dev newCommandQueue];
-    if (!SDL_RunOnMainThread(main_make_layer, NULL, true)) fatal("SDL_RunOnMainThread");
+    {   /* NFS_RENDERER=both (rb_tee.c): offscreen only, the OpenGL backend owns the window */
+        const char *e = getenv("NFS_RENDERER");
+        if (!(e && !strcasecmp(e, "both")) && !SDL_RunOnMainThread(main_make_layer, NULL, true)) fatal("SDL_RunOnMainThread");
+    }
     NSError *err = nil;
     MTLCompileOptions *o = [MTLCompileOptions new];
     o.mathMode = MTLMathModeSafe;   /* no fast-math reassociation: same results as the GL program */
@@ -563,6 +566,12 @@ static void mt_target(int *fw, int *fh, int *gw, int *gh) { setup(); ensure_targ
    by the present */
 static void mt_finish(void) {}
 static int drawable_w, drawable_h;
+static dispatch_semaphore_t pres_sem; static int pres_pending;
+static bool pacing(void) {   /* NFS_PACE=0 turns the present pacing off */
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NFS_PACE"); on = !(e && *e == '0'); pres_sem = dispatch_semaphore_create(0); }
+    return on;
+}
 static void mt_present(void) {
     setup();
     @autoreleasepool {
@@ -672,10 +681,17 @@ static void mt_present(void) {
             }
             if (present_lock60_now()) [cb presentDrawable:dr afterMinimumDuration:1.0 / 60.0];
             else [cb presentDrawable:dr];
+            if (pacing()) { dispatch_semaphore_t ps = pres_sem; [dr addPresentedHandler:^(id<MTLDrawable> d) { dispatch_semaphore_signal(ps); }]; pres_pending++; }
         }
         dispatch_semaphore_t sem = frames_sem;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { dispatch_semaphore_signal(sem); }];
         [cb commit];
+        /* pacing like a GL swap: the game thread goes on when the previous frame is on screen, so the
+           game samples its state at the display's rhythm (not whenever a drawable happens to be free) */
+        while (pres_pending > 1) {
+            dispatch_semaphore_wait(pres_sem, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC));   /* a dropped frame still signals; the timeout covers a hidden window */
+            pres_pending--;
+        }
         present_count_fps();
         dispatch_semaphore_wait(frames_sem, DISPATCH_TIME_FOREVER);
         frame_ix = (frame_ix + 1) % FRAMES; ring_off = 0;

@@ -711,6 +711,7 @@ bool renderer_metal(void) {
 }
 void glide_init(void) {
     RB = renderer_metal() ? RB_METAL : RB_GL;
+    { const char *e = getenv("NFS_RENDERER"); if (e && !strcasecmp(e, "both")) RB = RB_TEE; }   /* debug: rb_tee.c */
     LOG("renderer: %s", RB.name);
     register_imports(T, sizeof T / sizeof T[0]);
 }

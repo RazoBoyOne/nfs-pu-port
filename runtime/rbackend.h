@@ -55,7 +55,7 @@ typedef struct RbBackend {
     void (*blit)(const uint8_t *rgba, int x, int y, int w, int h, bool keyed, bool origin_lower, int win_w, int win_h);
 } RbBackend;
 extern RbBackend RB;
-extern const RbBackend RB_GL, RB_METAL;
+extern const RbBackend RB_GL, RB_METAL, RB_TEE;   /* RB_TEE: debug, both compared (rb_tee.c) */
 bool renderer_metal(void);   /* NFS_RENDERER=metal (and not the OpenGL THRASH driver) */
 
 #ifndef RB_IMPL
