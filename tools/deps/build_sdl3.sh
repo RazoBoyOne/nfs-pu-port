@@ -12,6 +12,9 @@ echo "$SUM  $T" | shasum -a 256 -c -
 tar -xzf "$T" -C build/deps/src
 cmake -S build/deps/src/SDL3-$V -B build/deps/sdl-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$PWD/build/deps/sdl3" >/dev/null
-cmake --build build/deps/sdl-build -j 2 >/dev/null
+# progress for tools/builder: "SUB <percent> 100"
+cmake --build build/deps/sdl-build -j "${JOBS:-2}" |
+  awk '/^\[ *[0-9]+%\]/ { match($0, /[0-9]+/); p = substr($0, RSTART, RLENGTH); if (p != l) { print "SUB " p " 100"; fflush(); l = p } }'
 cmake --install build/deps/sdl-build >/dev/null
+[ -f build/deps/sdl3/lib/libSDL3.0.dylib ] || { echo "SDL3 build failed"; exit 1; }
 echo "built build/deps/sdl3 (macOS $MACOSX_DEPLOYMENT_TARGET)"

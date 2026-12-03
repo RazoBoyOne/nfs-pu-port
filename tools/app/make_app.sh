@@ -19,7 +19,7 @@ fi
 [ -n "$NAMEOPT" ] && NAME="$NAMEOPT"     # --name=...: another bundle name, the usual one is left alone
 APP="${OUTDIR:-build}/$NAME.app"
 GAME="$(cd "${NFS_GAME:-NFS PU/Need For Speed - Porsche Unleashed}" && pwd)"
-VERSION=1.0.5
+VERSION=$(cat VERSION)
 REV=$(git rev-parse --short HEAD 2>/dev/null || cat tools/builder/REVISION 2>/dev/null || echo source)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "${NFSPU_BIN:-build/nfspu}" "$APP/Contents/MacOS/nfspu"

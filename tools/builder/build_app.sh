@@ -11,12 +11,13 @@
 # Nothing is downloaded but the build tools: the Python packages capstone and pefile, CMake when it is
 # missing (all from PyPI) and the SDL3 source (GitHub, checksum checked). The game itself is never changed:
 # it is copied to build/builder/game, the patch goes over the copy.
-# Progress lines start with "STEP <n>/<total>"; the builder window shows them.
+# Progress: "STEP <n>/<total> <text>" for each step, and within steps "PHASE <name>" and "SUB <done> <total>"
+# (the builder window weighs the phases by how long they take).
 set -e
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 TOTAL=7
-step() { echo "STEP $1/$TOTAL $2"; }
+step() { echo "STEP $1/$TOTAL $2"; echo "PHASE $3"; }
 fail() { echo "ERROR $*"; exit 1; }
 
 GAME_IN=""; PATCH_IN=""; OUT="$HOME/Applications"
@@ -38,7 +39,7 @@ MOUNTS=()
 cleanup() { for m in "${MOUNTS[@]}"; do hdiutil detach -quiet "$m" 2>/dev/null || true; done; }
 trap cleanup EXIT
 
-step 1 "Checking this Mac"
+step 1 "Checking this Mac" check
 [ "$(uname -m)" = arm64 ] || fail "this port needs a Mac with Apple silicon (M1 or newer)"
 major=$(sw_vers -productVersion | cut -d. -f1)
 [ "$major" -ge 13 ] || fail "this port needs macOS 13 or newer"
@@ -48,7 +49,7 @@ if ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find clang >/dev/null 2>&1; th
 fi
 PY3=$(xcrun --find python3 2>/dev/null || command -v python3) || fail "python3 not found"
 
-step 2 "Preparing the build tools"
+step 2 "Preparing the build tools" venv
 if [ ! -x tools/venv/bin/python ] || ! tools/venv/bin/python -c "import capstone, pefile" 2>/dev/null; then
   "$PY3" -m venv tools/venv
   tools/venv/bin/pip install -q --disable-pip-version-check "capstone>=5.0.6,<6" "pefile>=2023.2.7"
@@ -56,10 +57,11 @@ fi
 export PATH="$ROOT/tools/venv/bin:$PATH"
 if [ ! -f build/deps/sdl3/lib/libSDL3.0.dylib ]; then
   command -v cmake >/dev/null || tools/venv/bin/pip install -q --disable-pip-version-check cmake
-  tools/deps/build_sdl3.sh
+  echo "PHASE sdl3"
+  JOBS=$JOBS tools/deps/build_sdl3.sh
 fi
 
-step 3 "Finding the game"
+step 3 "Finding the game" copy
 SRC=$GAME_IN
 case "$GAME_IN" in
   *.iso|*.ISO|*.dmg|*.DMG|*.cdr|*.CDR)
@@ -77,7 +79,7 @@ rm -rf build/builder; mkdir -p build/builder
 ditto "$GDIR" "$W"
 chmod -R u+w "$W"
 
-step 4 "Checking the community patch 1.06"
+step 4 "Checking the community patch 1.06" patch
 ok_patch() { [ "$(sum_of "$1/nfs5.exe" 2>/dev/null)" = "$(want nfs5.exe)" ] &&
              [ "$(sum_of "$1/nfs5.dll" 2>/dev/null)" = "$(want nfs5.dll)" ] &&
              [ "$(sum_of "$1/Drivers/glide3x/voodoo2z.dll" 2>/dev/null)" = "$(want Drivers/glide3x/voodoo2z.dll)" ]; }
@@ -109,13 +111,13 @@ out += want.values()
 open(p, 'w', newline='').write('\r\n'.join(out) + '\r\n')
 EOF
 
-step 5 "Translating the game code for Apple silicon"
+step 5 "Translating the game code for Apple silicon" glide
 NFS_GAME="$ROOT/$W" JOBS=$JOBS PY=tools/venv/bin/python recomp/build_nfs5.sh
 
-step 6 "Building the app"
+step 6 "Building the app" app
 mkdir -p "$OUT"
 NFS_GAME="$ROOT/$W" tools/app/make_app.sh --standalone --out="$OUT" | tail -1
 
-step 7 "Cleaning up"
+step 7 "Cleaning up" cleanup
 rm -rf build/builder
 echo "DONE $OUT/NFS Porsche.app"

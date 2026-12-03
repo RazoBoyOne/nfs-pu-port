@@ -9,16 +9,16 @@ cd "$(dirname "$0")/.."
 CFLAGS="-O2 -g -frounding-math -ffp-contract=off -Wall -Wno-unused-function -Wno-unused-variable -Wunguarded-availability-new"
 JOBS=${JOBS:-64}
 rm -rf build/rt; mkdir -p build/rt
-n=0
+n=0; total=$(ls runtime/*.c runtime/*.m | wc -l | tr -d ' ')
 for f in runtime/*.c; do
   clang $CFLAGS -c -I recomp/include -I runtime -I "$SDL_PREFIX/include" -o build/rt/$(basename $f .c).o $f &
-  n=$((n + 1)); [ $((n % JOBS)) = 0 ] && wait
+  n=$((n + 1)); [ $((n % JOBS)) = 0 ] && { wait; echo "SUB $n $total"; }
 done
 for f in runtime/*.m; do
   clang -O2 -g -fobjc-arc -Wunguarded-availability-new -Wall -Wno-unused-function -Wno-unused-variable -c -I runtime -I "$SDL_PREFIX/include" -o build/rt/$(basename $f .m)_m.o $f &
-  n=$((n + 1)); [ $((n % JOBS)) = 0 ] && wait
+  n=$((n + 1)); [ $((n % JOBS)) = 0 ] && { wait; echo "SUB $n $total"; }
 done
-wait
+wait; echo "SUB $total $total"
 if [ "${EXTRACT:-0}" = 1 ]; then
   clang $CFLAGS -c -I recomp/include -o build/rt_extract_stub.o tools/builder/extract_stub.c
   GAME_OBJS="build/rt_extract_stub.o"; OUT=build/nfspu_extract
