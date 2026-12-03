@@ -92,6 +92,22 @@ uint32_t thunk_for(const char *dll, const char *name) {
     return im ? thunk_new(im->dll, im->name, im->fn, im->nargs, im->cdecl_) : 0;
 }
 
+static uint64_t imp_ns[4096]; static uint32_t imp_n[4096];
+static int imp_prof_on(void) { static int on = -1; if (on < 0) on = getenv("NFS_IMPPROF") != NULL; return on; }
+static void imp_prof_add(uint32_t i, uint64_t ns) { if (i < 4096) { imp_ns[i] += ns; imp_n[i]++; } }
+/* spike log (metal.m): the imports that took the most time on the drawing thread since the last call */
+void imp_prof_report(char *out, size_t n) {
+    out[0] = 0; size_t k = 0;
+    for (int r = 0; r < 5; r++) {
+        int b = -1; for (uint32_t i = 0; i < nthunks && i < 4096; i++) if (imp_ns[i] && (b < 0 || imp_ns[i] > imp_ns[b])) b = i;
+        if (b < 0) break;
+        k += snprintf(out + k, k < n ? n - k : 0, "%s %u %.1f ms; ", thunks[b].name, imp_n[b], imp_ns[b] / 1e6);
+        imp_ns[b] = 0;
+    }
+    memset(imp_ns, 0, sizeof imp_ns); memset(imp_n, 0, sizeof imp_n);
+}
+uint64_t rt_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+void rt_cached_note(uint32_t fn, uint32_t v, uint64_t ns) { LOG("%#x measured once: %u (%.0f ms), remembered", fn, v, ns / 1e6); }
 static void call_thunk(CPU *c, uint32_t target) {
     uint32_t i = (target - THUNK_BASE) / 16;
     if ((target & 15) || i >= nthunks) fatal("bad thunk address %#x", target);
@@ -100,7 +116,13 @@ static void call_thunk(CPU *c, uint32_t target) {
     uint32_t ret = rd32(esp);
     if (!im->fn) fatal("unimplemented import %s!%s (called from %#x)", im->dll, im->name, ret);
     TRACE("[%x] -> %s(%x %x %x %x) from %#x", c->fs_base ? rd32(c->fs_base + 0x24) : 0, im->name, rd32(esp + 4), rd32(esp + 8), rd32(esp + 12), rd32(esp + 16), ret);
-    uint32_t v = im->fn(c, (const uint32_t *)(MEM + esp + 4));
+    uint32_t v;
+    extern CPU *volatile glide_cpu;
+    if (c == glide_cpu && imp_prof_on()) {   /* NFS_IMPPROF: time per import on the drawing thread (spike log) */
+        uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        v = im->fn(c, (const uint32_t *)(MEM + esp + 4));
+        imp_prof_add(i, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0);
+    } else v = im->fn(c, (const uint32_t *)(MEM + esp + 4));
     c->r[EAX] = v;
     c->ret_to = ret;
     c->r[ESP] = esp + 4 + (im->cdecl_ ? 0 : 4 * im->nargs);

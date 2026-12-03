@@ -610,6 +610,8 @@ static void mt_present(void) {
                 LOG("spike %.1f ms (previous present %.1f): ticks %d, new pipelines %d, textures new %d / uploaded %d (ordered %d), GPU waits %d, files opened %d (%.1f ms), reads %d (%llu KB, %.1f ms), textures %.1f ms, Sleep %d calls %.1f ms (last from %#x), waits >2 ms %.1f ms (from %#x), locks %d (%.1f ms, %d over 20 us), heap %d (%.1f ms)",
                     ms, mt_present_ms, glide_frame_ticks, mt_new_pipes, mt_tex_allocs, mt_tex_uploads, mt_ordered, mt_waits,
                     stat_opens, stat_open_ns / 1e6, stat_reads, (unsigned long long)(stat_read_bytes / 1024), stat_read_ns / 1e6, stat_tex_ns / 1e6, stat_sleeps, stat_sleep_ns / 1e6, stat_sleep_caller, stat_wait_ns / 1e6, stat_wait_caller, stat_cs, stat_cs_ns / 1e6, stat_cs_waits, stat_heap, stat_heap_ns / 1e6);
+            { void imp_prof_report(char *, size_t); char ip[600]; imp_prof_report(ip, sizeof ip);
+              if (dbg && ip[0] && ms > (present_lock60_now() ? 25.0f : 12.5f)) LOG("  imports: %s", ip); }
             stat_read_ns = 0; stat_read_bytes = 0; stat_reads = 0; stat_opens = 0; stat_open_ns = 0; stat_tex_ns = 0; stat_sleep_ns = 0; stat_sleeps = 0; stat_wait_ns = 0; stat_cs = 0; stat_cs_ns = 0; stat_cs_waits = 0; stat_heap = 0; stat_heap_ns = 0;
             mt_new_pipes = mt_tex_allocs = mt_tex_uploads = mt_ordered = mt_waits = 0;
         }

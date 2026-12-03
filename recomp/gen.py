@@ -156,6 +156,23 @@ MARKED = {}
 if LOCKED:
     MARKED[0x4152e0] = 'guest_in_race'
 
+# 0x555fa0 measures the CPU clock (5 rounds of spinning on QueryPerformanceCounter against rdtsc, about
+# 0.2 s) and the game calls it on every car change. The port's clock and time stamp counter are fixed
+# to each other (runtime: rdtsc = 2 GHz), so the answer never changes: measured once, then remembered.
+CACHED = set()
+if LOCKED and bytes(img[0x555fa0 - BASE:0x555fb0 - BASE]) == bytes.fromhex('558bec83ec3853568d45c85733db5089'):
+    CACHED.add(0x555fa0)
+
+def cached_function(entry, src):
+    body = src.replace(f"void {fname(entry)}(", f"static void {fname(entry)}_body(", 1)
+    return body + f"""
+uint64_t rt_now_ns(void); void rt_cached_note(uint32_t fn, uint32_t v, uint64_t ns);
+void {fname(entry)}(CPU *restrict c) {{   /* result remembered (gen.py CACHED); eax only, cdecl, no arguments */
+    static volatile int have; static uint32_t v;
+    if (have) {{ c->r[EAX] = v; c->ret_to = pop32(c); return; }}
+    uint64_t t0 = rt_now_ns(); {fname(entry)}_body(c); v = c->r[EAX]; have = 1; rt_cached_note(0x{entry:x}u, v, rt_now_ns() - t0);
+}}"""
+
 def marked_function(entry, src):
     v = MARKED[entry]
     body = src.replace(f"void {fname(entry)}(", f"static void {fname(entry)}_body(", 1)
@@ -307,6 +324,7 @@ def emit_function(entry):
     stats['instructions emitted'] += len(body)
     src = "\n".join(out)
     if entry in MARKED: return marked_function(entry, src)
+    if entry in CACHED: return cached_function(entry, src)
     return locked_function(entry, src) if entry in LOCKED else src
 
 
