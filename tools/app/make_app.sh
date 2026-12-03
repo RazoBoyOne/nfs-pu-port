@@ -58,7 +58,7 @@ cat > "$APP/Contents/Info.plist" <<P
   <key>CFBundleExecutable</key><string>nfspu</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.2</string>
+  <key>CFBundleShortVersionString</key><string>1.0.3</string>
   <key>CFBundleVersion</key><string>$(git rev-parse --short HEAD)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

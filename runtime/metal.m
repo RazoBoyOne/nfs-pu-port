@@ -703,7 +703,9 @@ static void mt_present(void) {
             }
             if (present_lock60_now()) [cb presentDrawable:dr afterMinimumDuration:1.0 / 60.0];
             else [cb presentDrawable:dr];
-            if (pacing()) { dispatch_semaphore_t ps = pres_sem; [dr addPresentedHandler:^(id<MTLDrawable> d) { dispatch_semaphore_signal(ps); }]; pres_pending++; }
+            /* only with the 60 FPS lock (races): in the menus it made the display's variable refresh slow
+               down with the game (71 FPS seen on a 120 Hz screen) */
+            if (pacing() && present_lock60_now()) { dispatch_semaphore_t ps = pres_sem; [dr addPresentedHandler:^(id<MTLDrawable> d) { dispatch_semaphore_signal(ps); }]; pres_pending++; }
         }
         dispatch_semaphore_t sem = frames_sem;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { dispatch_semaphore_signal(sem); }];
