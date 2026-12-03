@@ -465,7 +465,9 @@ K(GetPrivateProfileIntA) {   /* (section, key, default, file) */
     uint32_t args[6] = {a[0], a[1], 0, buf, 64, a[3]};
     MEM[buf] = 0;
     GetPrivateProfileStringA(c, args);
-    return MEM[buf] ? (uint32_t)strtol(gstr(buf), NULL, 10) : a[2];
+    uint32_t r = MEM[buf] ? (uint32_t)strtol(gstr(buf), NULL, 10) : a[2];
+    { static int on = -1; if (on < 0) on = getenv("NFS_INILOG") != NULL; if (on) LOG("GetPrivateProfileInt [%s] %s in %s -> %u", gstr(a[0]) ?: "?", gstr(a[1]) ?: "?", gstr(a[3]) ?: "?", r); }
+    return r;
 }
 K(SetErrorMode) { return 0; }
 K(EnumResourceNamesA) { set_last_error(1813); return 0; }
@@ -606,6 +608,14 @@ K(CompareStringW) {
    system DLLs are virtual: their functions are host thunks. */
 typedef struct Mod { char *name; uint32_t base; bool pe; char *guest_path; } Mod;
 static Mod mods[32] = {{"porsche.exe", IMAGE_BASE, true, GUEST_ROOT "\\Porsche.exe"}};
+/* the game's own file name as it runs (nfs5.exe with the community patch): GetModuleFileName returns it,
+   and the patch reads its settings from <exe name>.ini, so with the wrong name nfs5.ini was ignored */
+void kernel32_set_exe(const char *name) {
+    static char low[64], path[128];
+    snprintf(low, sizeof low, "%s", name); for (char *q = low; *q; q++) *q = (char)tolower((unsigned char)*q);
+    snprintf(path, sizeof path, GUEST_ROOT "\\%s", name);
+    mods[0].name = low; mods[0].guest_path = path;
+}
 static int nmods = 1;
 static pthread_mutex_t mod_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *base_name(const char *p) {
@@ -698,7 +708,7 @@ K(GetProcAddress) {
 }
 K(GetModuleFileNameA) {
     Mod *m = module_of(a[0] ? a[0] : IMAGE_BASE);
-    const char *p = m && m->pe ? m->guest_path : GUEST_ROOT "\\Porsche.exe";
+    const char *p = m && m->pe ? m->guest_path : mods[0].guest_path;
     uint32_t n = strlen(p);
     if (n >= a[2]) n = a[2] - 1;
     memcpy(MEM + a[1], p, n); MEM[a[1] + n] = 0;

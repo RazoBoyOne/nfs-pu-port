@@ -611,6 +611,7 @@ int main(int argc, char **argv) {
     char path[1100];
     /* the community-patched build (nfs5.exe + nfs5.dll), as the player runs it on Windows */
     const char *exe_name = getenv("NFS_EXE") ? getenv("NFS_EXE") : "nfs5.exe";
+    { void kernel32_set_exe(const char *); kernel32_set_exe(exe_name); }
     snprintf(path, sizeof path, "%s/%s", GAME_DIR, exe_name);
     load_pe(path);
 
