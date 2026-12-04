@@ -72,7 +72,7 @@ rm -rf build/builder; mkdir -p build/builder
 SRC=$GAME_IN
 mount_image() {
   M=$(mktemp -d /tmp/nfspu-disc.XXXXXX)
-  hdiutil attach -readonly -nobrowse -noverify -mountpoint "$M" "$1" >/dev/null || return 1
+  hdiutil attach -readonly -nobrowse -noverify -mountpoint "$M" "$1" >/dev/null 2>&1 || return 1   # (stderr: a deprecation notice on macOS 27)
   MOUNTS+=("$M"); SRC=$M
 }
 case "$(echo "$GAME_IN" | tr '[:upper:]' '[:lower:]')" in
