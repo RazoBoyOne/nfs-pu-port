@@ -36,6 +36,15 @@ Tested (2026-12-04) with an image of the European disc (7 languages, version 3.2
 GameData/FEData as an installed copy (with patch 1.06 on top, the files match), the build gives game code
 byte-identical to the tested build, and the game runs: menus, profiles, races.
 
+## Language
+
+Every disc has the menu and HUD texts of English, German, French, Italian, Spanish and Swedish in one table
+(`FEData/Locale`); `nfs5.ini`'s `Language=` picks one, and the builder writes it (`--language`; the window offers
+the Mac's language when the game has it). Speech is English on every disc. The patch writes the same code
+for every language, so the address tables fit all of them. The table has a Portuguese column too, but neither
+the game nor the patch knows that language (it stays English). Tested: a German build from the European disc
+image has German menus and HUD.
+
 ## Any copy of the game
 
 The data (tracks, cars, sound, texts) can come from any copy, in any language. The code is always the same:
@@ -58,5 +67,4 @@ offers to install them.
   copies them), so the builder reads the CD or its image directly. A disc that keeps the game inside its
   installer would need that installer's format read.
 - A check that the generated code matches the tested build.
-- Game language setting (`nfs5.ini Language=`).
 - `BUILDER_SNAPSHOT=<dir>` draws the window in a few states to PNG files without showing it (design checks).
