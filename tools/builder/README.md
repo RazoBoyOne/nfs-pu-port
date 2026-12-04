@@ -32,6 +32,10 @@ installs the patch over them. It reads the CD itself (a USB drive), a folder cop
 `.iso`, `.dmg`, `.cdr` are opened by macOS; raw CD images (`.bin/.cue`, `.mdf/.mds`, `.img`) are first turned into
 an `.iso` by `rawcd.py`. A missing `SaveData` folder is created (the game fills it on its first start).
 
+Tested (2026-12-04) with an image of the European disc (7 languages, version 3.2): it holds the same
+GameData/FEData as an installed copy (with patch 1.06 on top, the files match), the build gives game code
+byte-identical to the tested build, and the game runs: menus, profiles, races.
+
 ## Any copy of the game
 
 The data (tracks, cars, sound, texts) can come from any copy, in any language. The code is always the same:
