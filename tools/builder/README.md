@@ -24,6 +24,14 @@ Makes `NFS Porsche.app` from your own copy of the game. No game files come with 
   menu has Check for Updates… and a switch to turn the automatic check off. When the game in Applications was
   built by an older version, the window says so.
 
+## The original CD
+
+No Windows and no installer are needed: the European disc has `GameData` and `FEData` at its root, and the
+builder copies them like the installer does (without the disc's `setup`, `DirectX` and `AutoRun` folders), then
+installs the patch over them. It reads the CD itself (a USB drive), a folder copied from it, or an image:
+`.iso`, `.dmg`, `.cdr` are opened by macOS; raw CD images (`.bin/.cue`, `.mdf/.mds`, `.img`) are first turned into
+an `.iso` by `rawcd.py`. A missing `SaveData` folder is created (the game fills it on its first start).
+
 ## Any copy of the game
 
 The data (tracks, cars, sound, texts) can come from any copy, in any language. The code is always the same:
@@ -42,9 +50,9 @@ offers to install them.
 
 ## Not done yet
 
-- Install CDs: only an installed game folder or an image with the game files unpacked works; reading the
-  installer's archives is to do.
-- `.bin/.cue`, `.mdf/.mds` images (macOS opens only `.iso`, `.dmg`, `.cdr`).
+- Discs other than the European one: its root holds GameData and FEData as plain folders (the installer
+  copies them), so the builder reads the CD or its image directly. A disc that keeps the game inside its
+  installer would need that installer's format read.
 - A check that the generated code matches the tested build.
 - Game language setting (`nfs5.ini Language=`).
 - `BUILDER_SNAPSHOT=<dir>` draws the window in a few states to PNG files without showing it (design checks).

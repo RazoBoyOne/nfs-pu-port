@@ -32,6 +32,8 @@ func isNewer(_ a: String, than b: String) -> Bool {
     return false
 }
 let builderVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+/// Disc images the builder reads (.bin/.cue, .mdf/.mds and .img are raw CD images: converted during the build).
+let imageExtensions = ["iso", "dmg", "cdr", "bin", "cue", "img", "mdf", "mds"]
 let defaultOutput = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
 /// Where the builder works: the port's source, its build tools and intermediate files (never the player's saves,
 /// which are in ~/Library/Application Support/NFS Porsche).
@@ -83,10 +85,10 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     func setGame(_ url: URL) {
         gameURL = url; resultApp = nil; error = nil
         let ext = url.pathExtension.lowercased()
-        if ["iso", "dmg", "cdr"].contains(ext) { gameState = .image; return }
+        if imageExtensions.contains(ext) { gameState = .image; return }
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &dir), dir.boolValue else {
-            gameState = .invalid("Choose the game folder or a disc image (.iso, .dmg)."); return
+            gameState = .invalid("Choose the game folder, the CD or a disc image (.iso, .bin/.cue, .mdf/.mds, .img)."); return
         }
         guard let root = findGameRoot(url) else {
             gameState = .invalid("No Porsche Unleashed files here (the GameData and FEData folders)."); return
@@ -329,7 +331,7 @@ struct ContentView: View {
             HStack {
                 Image(systemName: m.gameURL == nil ? "tray.and.arrow.down" : (m.gameState == .image ? "opticaldisc" : "folder"))
                     .foregroundColor(.secondary)
-                Text(m.gameURL?.lastPathComponent ?? "Drop the game folder or disc image here")
+                Text(m.gameURL?.lastPathComponent ?? "Drop the game folder, CD or disc image here")
                     .lineLimit(1).truncationMode(.middle)
                     .foregroundColor(m.gameURL == nil ? .secondary : .primary)
                 Spacer()
@@ -345,7 +347,7 @@ struct ContentView: View {
                 return true
             }
             switch m.gameState {
-            case .none: Text("The installed game folder (from a PC, CrossOver, Parallels…) or a disc image; any language.")
+            case .none: Text("The original CD or its image (.iso, .bin/.cue, .mdf/.mds), or the installed game folder; any language.")
                     .font(.caption).foregroundColor(.secondary)
             case .folder: Label("Game files found", systemImage: "checkmark.circle").font(.caption).foregroundColor(.green)
             case .image: Label("Disc image: it is opened during the build", systemImage: "info.circle").font(.caption).foregroundColor(.secondary)
@@ -450,10 +452,10 @@ struct ContentView: View {
         p.canChooseDirectories = game
         p.canChooseFiles = true
         p.allowsMultipleSelection = false
-        p.allowedContentTypes = game ? [.folder, .diskImage, UTType(filenameExtension: "iso")!, UTType(filenameExtension: "cdr")!]
+        p.allowedContentTypes = game ? [.folder, .diskImage] + imageExtensions.compactMap { UTType(filenameExtension: $0) }
                                      : [.zip, .folder]
         if !game { p.canChooseDirectories = true }
-        p.message = game ? "Choose the Porsche Unleashed folder or a disc image" : "Choose the community patch 1.06 (zip or folder)"
+        p.message = game ? "Choose the Porsche Unleashed folder, the CD or a disc image" : "Choose the community patch 1.06 (zip or folder)"
         guard p.runModal() == .OK, let url = p.url else { return }
         if game { m.setGame(url) } else { m.patchURL = url }
     }
@@ -464,7 +466,7 @@ struct SourcesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Where to get the game").font(.title2.bold())
-            Text("Need for Speed: Porsche Unleashed (2000) is, as far as we know, not sold digitally today. Use your own original disc, or a second-hand original copy. Install it on a Windows PC, or in CrossOver or Parallels on this Mac, then choose the installed folder here. A disc image (.iso) of your disc works as well.")
+            Text("Need for Speed: Porsche Unleashed (2000) is, as far as we know, not sold digitally today. Use your own original CD, or a second-hand original copy. No Windows is needed: choose the CD (in a USB drive) or an image of it (.iso, .bin/.cue, .mdf/.mds). An installed copy from a PC works as well.")
                 .fixedSize(horizontal: false, vertical: true)
             Text("The community patch 1.06").font(.title3.bold())
             Text("Verok's unofficial patch 1.06 fixes the game for modern systems; the port is built from it. It is downloaded from PCGamingWiki's file section.")

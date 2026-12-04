@@ -134,6 +134,7 @@ step 5 "Translating the game code for Apple silicon" glide
 NFS_GAME="$ROOT/$W" JOBS=$JOBS PY=tools/venv/bin/python recomp/build_nfs5.sh
 
 step 6 "Building the app" app
+rm -f "$W/nfspu_registry.reg" "$W/fe_out.txt"   # left by the patch extraction run, not part of the game
 mkdir -p "$OUT"
 NFS_GAME="$ROOT/$W" tools/app/make_app.sh --standalone --out="$OUT" | tail -1
 
