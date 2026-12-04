@@ -54,6 +54,33 @@ func shortPath(_ u: URL) -> String {
     return u.path.hasPrefix(home) ? "~" + u.path.dropFirst(home.count) : u.path
 }
 
+/// What each part of the build does, for the log in Details.
+let phaseText: [String: String] = [
+    "check": "Checking macOS, the chip and Apple's Command Line Tools",
+    "venv": "Python packages that read the game code (capstone, pefile)",
+    "sdl3": "Building SDL3: window, sound, gamepads (only the first time)",
+    "copy": "Copying the game files",
+    "patch": "Checking the community patch 1.06",
+    "glide": "Translating the 3dfx Glide graphics driver",
+    "dll": "Translating the patch's nfs5.dll",
+    "extract": "Reading what the patch changes in the game",
+    "tables": "Address tables for nfs5.exe 1.06",
+    "nfs5gen": "Translating the game code (8851 functions) to C",
+    "nfs5cc": "Compiling the game code",
+    "tso": "Compiling the multithreaded parts (x86 memory order)",
+    "runtime": "Building the runtime: Metal graphics, sound, input",
+    "app": "Packing NFS Porsche.app",
+    "cleanup": "Cleaning up"]
+
+struct LogLine: Identifiable {
+    enum Kind { case part, detail, error, result }
+    let id = UUID(); let time: Date; var text: String; let kind: Kind
+}
+let clock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
+func duration(_ t: TimeInterval) -> String {
+    let s = Int(t.rounded()); return s < 60 ? "\(s) s" : "\(s / 60) min \(s % 60) s"
+}
+
 struct Release: Decodable { let tag_name: String; let html_url: String; let body: String? }
 
 enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(String) }
@@ -69,7 +96,8 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     @Published var update: Release?
     @Published var installedVersion: String?
     private var phaseIndex = -1, phaseBase = 0.0, skipped = 0.0, started = Date(), pending = ""
-    @Published var log = ""
+    @Published var log = ""                // everything the build printed, with times (Copy log)
+    @Published var lines: [LogLine] = []   // the readable log in Details
     @Published var error: String?
     @Published var resultApp: URL?
     private var process: Process?
@@ -128,7 +156,7 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
 
     func build() {
         guard let game = gameURL else { return }
-        running = true; progress = 0; stepText = "Starting"; log = ""; error = nil; resultApp = nil
+        running = true; progress = 0; stepText = "Starting"; log = ""; lines = []; error = nil; resultApp = nil
         phaseIndex = -1; phaseBase = 0; skipped = 0; started = Date(); pending = ""; timeLeft = nil
         let fm = FileManager.default
         let src = workDir.appendingPathComponent("source")
@@ -165,6 +193,12 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
             Task { @MainActor in
                 pipe.fileHandleForReading.readabilityHandler = nil
                 self.running = false
+                let took = duration(Date().timeIntervalSince(self.started))
+                if proc.terminationStatus == 0 {
+                    self.add("Done in \(took): \(out.appendingPathComponent("NFS Porsche.app").path)", .result)
+                } else {
+                    self.add("Stopped after \(took)", .error)
+                }
                 if proc.terminationStatus == 0 {
                     self.progress = 1; self.stepText = "Done"; self.timeLeft = nil
                     self.resultApp = out.appendingPathComponent("NFS Porsche.app")
@@ -172,9 +206,7 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                     if clean { try? FileManager.default.removeItem(at: workDir) }
                 } else if self.error == nil {
                     // the last line the build printed (not a progress marker) says what went wrong
-                    let last = self.log.split(separator: "\n").last { l in
-                        !l.hasPrefix("STEP ") && !l.hasPrefix("PHASE ") && !l.hasPrefix("SUB ") && !l.trimmingCharacters(in: .whitespaces).isEmpty
-                    }
+                    let last = self.lines.last { $0.kind == .detail }?.text
                     self.error = "The build stopped" + (last.map { ": \($0)" } ?? ".") + " The details below show more."
                 }
                 self.timeLeft = nil
@@ -221,12 +253,16 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
         let a = NSAlert(); a.messageText = "NFS Porsche Builder"; a.informativeText = text; a.runModal()
     }
 
+    private func add(_ text: String, _ kind: LogLine.Kind) {
+        lines.append(LogLine(time: Date(), text: text, kind: kind))
+    }
+
     private func consume(_ s: String) {
-        log += s
         pending += s
-        var lines = pending.components(separatedBy: "\n")
-        pending = lines.removeLast()          // an unfinished line waits for the rest
-        for line in lines {
+        var got = pending.components(separatedBy: "\n")
+        pending = got.removeLast()          // an unfinished line waits for the rest
+        for line in got {
+            log += "[\(clock.string(from: Date()))] \(line)\n"
             if line.hasPrefix("STEP ") {
                 let parts = line.dropFirst(5).split(separator: " ", maxSplits: 1)
                 stepText = parts.count > 1 ? String(parts[1]) : ""
@@ -236,16 +272,67 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                 // phases left out (SDL3 already built, say) count as done but not as work for the time estimate
                 for k in max(phaseIndex + 1, 0)..<i where k != phaseIndex { skipped += phases[k].weight }
                 phaseIndex = i
+                add(phaseText[name] ?? name, .part)
                 phaseBase = phases[..<i].reduce(0) { $0 + $1.weight }
                 setProgress(phaseBase)
             } else if line.hasPrefix("SUB "), phaseIndex >= 0 {
                 let n = line.dropFirst(4).split(separator: " ").compactMap { Double($0) }
-                if n.count == 2, n[1] > 0 { setProgress(phaseBase + phases[phaseIndex].weight * min(n[0] / n[1], 1)) }
+                if n.count == 2, n[1] > 0 {
+                    setProgress(phaseBase + phases[phaseIndex].weight * min(n[0] / n[1], 1))
+                    // the part's line shows how far it is: "— 40 / 76 files" or "— 63%"
+                    if let k = lines.lastIndex(where: { $0.kind == .part }) {
+                        let base = phaseText[phases[phaseIndex].name] ?? ""
+                        lines[k].text = base + (n[1] == 100 && phases[phaseIndex].name == "sdl3"
+                                                ? " — \(Int(n[0]))%" : " — \(Int(n[0])) / \(Int(n[1])) files")
+                    }
+                }
             } else if line.hasPrefix("ERROR ") {
                 var msg = String(line.dropFirst(6))
                 for tag in ["NEED_CLT ", "NEED_PATCH "] where msg.hasPrefix(tag) { msg.removeFirst(tag.count) }
                 error = msg.prefix(1).uppercased() + msg.dropFirst()
+                add(error ?? msg, .error)
+            } else if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                // the scripts' own output, shown small under the parts
+                add(line.hasPrefix("== ") ? String(line.dropFirst(3)) : line, .detail)
             }
+        }
+    }
+}
+
+/// The readable log: a time and a line per part of the build, the scripts' output small under it; it follows
+/// the newest line unless you scroll up.
+struct LogView: View {
+    @ObservedObject var m: Model
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(m.lines) { l in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(clock.string(from: l.time))
+                                    .font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary)
+                                Text(l.text)
+                                    .font(l.kind == .detail ? .system(size: 11, design: .monospaced) : .system(size: 12, weight: .medium))
+                                    .foregroundColor(l.kind == .detail ? .secondary : l.kind == .error ? .red : l.kind == .result ? .green : .primary)
+                                    .padding(.leading, l.kind == .detail ? 12 : 0)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    .padding(8)
+                }
+                .frame(height: 180)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.18)))
+                .onChange(of: m.lines.count) { _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: m.lines.last?.text) { _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            Button("Copy log") {
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.log, forType: .string)
+            }.font(.caption)
         }
     }
 }
@@ -427,7 +514,7 @@ struct ContentView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
-            if !m.log.isEmpty {
+            if !m.lines.isEmpty {
                 // the whole row opens the details (a DisclosureGroup answers only to its arrow)
                 Button { withAnimation(.easeOut(duration: 0.15)) { showLog.toggle() } } label: {
                     HStack(spacing: 6) {
@@ -439,12 +526,7 @@ struct ContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).font(.callout).foregroundColor(.secondary)
-                if showLog {
-                    ScrollView {
-                        Text(m.log).font(.system(size: 11, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    }.frame(height: 140)
-                }
+                if showLog { LogView(m: m) }
             }
         }
     }
@@ -517,13 +599,23 @@ struct SourcesView: View {
     }
 }
 
+func sampleLog() -> [LogLine] {
+    let t = Date()
+    return [LogLine(time: t, text: phaseText["check"]!, kind: .part),
+            LogLine(time: t.addingTimeInterval(1), text: phaseText["copy"]!, kind: .part),
+            LogLine(time: t.addingTimeInterval(1), text: "game files: /Volumes/NFS_PU", kind: .detail),
+            LogLine(time: t.addingTimeInterval(4), text: phaseText["nfs5gen"]!, kind: .part),
+            LogLine(time: t.addingTimeInterval(20), text: "functions: 8851  instructions: 539408  jump tables: 173 (1491 cases)", kind: .detail),
+            LogLine(time: t.addingTimeInterval(22), text: phaseText["nfs5cc"]! + " — 40 / 76 files", kind: .part)]
+}
+
 /// BUILDER_SNAPSHOT=<dir>: draws the window in a few states to PNG files, offscreen, and quits
 /// (to check the design without a window on screen).
 @MainActor func snapshots(_ dir: String) {
     NSApplication.shared.setActivationPolicy(.prohibited)
     func shot(_ name: String, _ setup: (Model) -> Void) {
         let m = Model(); setup(m)
-        let v = NSHostingView(rootView: ContentView(m: m))
+        let v = NSHostingView(rootView: ContentView(m: m, showLog: name.hasPrefix("3")))
         v.frame = NSRect(origin: .zero, size: v.fittingSize)
         let w = NSWindow(contentRect: v.frame, styleMask: [.titled], backing: .buffered, defer: false)
         w.contentView = v; v.layoutSubtreeIfNeeded()
@@ -536,7 +628,7 @@ struct SourcesView: View {
     shot("1-empty") { $0.update = Release(tag_name: "v1.0.6", html_url: "", body: nil); $0.installedVersion = "1.0.4" }
     shot("2-needs-patch") { $0.gameURL = game; $0.gameState = .folder(patched: false) }
     shot("3-building") { $0.gameURL = game; $0.gameState = .folder(patched: true); $0.running = true
-        $0.progress = 0.47; $0.timeLeft = "about 6 min left"; $0.stepText = "Translating the game code for Apple silicon"; $0.log = "== nfs5.exe\nfunctions: 8851\n" }
+        $0.progress = 0.47; $0.timeLeft = "about 6 min left"; $0.stepText = "Translating the game code for Apple silicon"; $0.lines = sampleLog() }
     shot("4-done") { $0.gameURL = game; $0.gameState = .folder(patched: true); $0.progress = 1; $0.stepText = "Done"
         $0.resultApp = URL(fileURLWithPath: "/Applications/NFS Porsche.app") }
     shot("5-error") { $0.gameURL = game; $0.gameState = .folder(patched: false); $0.progress = 0.12; $0.stepText = "Checking the community patch 1.06"

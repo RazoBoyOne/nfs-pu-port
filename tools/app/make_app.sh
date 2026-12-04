@@ -45,9 +45,9 @@ else
 fi
 # icon
 ICONSET=build/AppIcon.iconset; rm -rf "$ICONSET"; mkdir -p "$ICONSET"
-# your own picture (build/icon_source/icon.png, square) wins over the generated tachometer
-SRC=build/icon_source/icon.png
-if [ ! -f "$SRC" ]; then [ -f build/icon_1024.png ] || tools/venv/bin/python tools/app/make_icon.py build/icon_1024.png; SRC=build/icon_1024.png; fi
+# the project's icon (tools/app/icon.png, 1024 px); a local build/icon_source/icon.png wins (to try another)
+SRC=tools/app/icon.png
+[ ! -f build/icon_source/icon.png ] || SRC=build/icon_source/icon.png
 for s in 16 32 128 256 512; do
   sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2)); sips -z $d $d "$SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
