@@ -713,6 +713,28 @@ static void mt_present(void) {
             /* only with the 60 FPS lock (races): in the menus it made the display's variable refresh slow
                down with the game (71 FPS seen on a 120 Hz screen) */
             if (pacing() && present_lock60_now()) { dispatch_semaphore_t ps = pres_sem; [dr addPresentedHandler:^(id<MTLDrawable> d) { dispatch_semaphore_signal(ps); }]; pres_pending++; }
+            {   /* debug (NFS_FPS): when the display really showed each frame (its refresh, not the game's loop):
+                   every 240 frames, the spread of the intervals between shown frames and the dropped frames */
+                static int dbg = -1; if (dbg < 0) dbg = getenv("NFS_FPS") != NULL;
+                static _Atomic int hist[6], shown;   /* <9.5 ms (120 Hz), <11.5 (~96), <13.5 (~80), <18 (~60), longer; dropped */
+                static double last_shown;
+                if (dbg) {
+                    [dr addPresentedHandler:^(id<MTLDrawable> d) {
+                        CFTimeInterval t = d.presentedTime;
+                        if (t == 0) { hist[5]++; return; }
+                        if (last_shown > 0) {
+                            double ms = (t - last_shown) * 1e3;
+                            hist[ms < 9.5 ? 0 : ms < 11.5 ? 1 : ms < 13.5 ? 2 : ms < 18 ? 3 : 4]++;
+                        }
+                        last_shown = t;
+                        if (++shown % 240 == 0) {
+                            LOG("display: 120 Hz %d, ~96 %d, ~80 %d, ~60 %d, slower %d, dropped %d",
+                                hist[0], hist[1], hist[2], hist[3], hist[4], hist[5]);
+                            for (int i = 0; i < 6; i++) hist[i] = 0;
+                        }
+                    }];
+                }
+            }
         }
         dispatch_semaphore_t sem = frames_sem;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { dispatch_semaphore_signal(sem); }];
