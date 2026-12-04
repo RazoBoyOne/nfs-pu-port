@@ -171,7 +171,11 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                     self.readInstalled()
                     if clean { try? FileManager.default.removeItem(at: workDir) }
                 } else if self.error == nil {
-                    self.error = "The build stopped. The details below show where."
+                    // the last line the build printed (not a progress marker) says what went wrong
+                    let last = self.log.split(separator: "\n").last { l in
+                        !l.hasPrefix("STEP ") && !l.hasPrefix("PHASE ") && !l.hasPrefix("SUB ") && !l.trimmingCharacters(in: .whitespaces).isEmpty
+                    }
+                    self.error = "The build stopped" + (last.map { ": \($0)" } ?? ".") + " The details below show more."
                 }
                 self.timeLeft = nil
             }
@@ -405,7 +409,7 @@ struct ContentView: View {
             if let e = m.error {
                 Label(e, systemImage: "xmark.octagon").foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
-            if !m.running && m.resultApp == nil && m.progress == 0 { options }
+            if !m.running && m.resultApp == nil { options }
             HStack {
                 if let app = m.resultApp {
                     Button { NSWorkspace.shared.open(app) } label: { Label("Play", systemImage: "play.fill") }
