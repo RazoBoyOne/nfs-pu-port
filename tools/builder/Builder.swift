@@ -185,11 +185,13 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
 
     func cancel() { process?.terminate() }
 
+    /// Parts the build skips (tools kept from an earlier build) leave the total: the bar starts at 0 and moves
+    /// evenly instead of jumping over them.
     private func setProgress(_ units: Double) {
-        progress = min(units / phaseTotal, 0.99)
-        let done = units - skipped, left = phaseTotal - units
+        let work = phaseTotal - skipped, done = units - skipped, left = phaseTotal - units
+        progress = max(progress, min(done / work, 0.99))
         let t = Date().timeIntervalSince(started)
-        guard done > phaseTotal * 0.25, t > 20 else { timeLeft = nil; return }
+        guard done > work * 0.25, t > 20 else { timeLeft = nil; return }
         let secs = t * left / done
         timeLeft = secs < 60 ? "less than a minute left" : "about \(Int((secs / 60).rounded())) min left"
     }
@@ -426,12 +428,23 @@ struct ContentView: View {
                 }
             }
             if !m.log.isEmpty {
-                DisclosureGroup("Details", isExpanded: $showLog) {
+                // the whole row opens the details (a DisclosureGroup answers only to its arrow)
+                Button { withAnimation(.easeOut(duration: 0.15)) { showLog.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(showLog ? 90 : 0))
+                        Text("Details")
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).font(.callout).foregroundColor(.secondary)
+                if showLog {
                     ScrollView {
                         Text(m.log).font(.system(size: 11, design: .monospaced))
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }.frame(height: 140)
-                }.font(.callout)
+                }
             }
         }
     }
