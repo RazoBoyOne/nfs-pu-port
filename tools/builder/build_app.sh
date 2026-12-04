@@ -1,13 +1,16 @@
 #!/bin/bash
 # Builds "NFS Porsche.app" from your own copy of Need for Speed: Porsche Unleashed.
 #
-#   tools/builder/build_app.sh --game <folder | .iso | .dmg> [--patch <patch 1.06 .zip | folder>] [--out <dir>]
+#   tools/builder/build_app.sh --game <folder | image> [--patch <patch 1.06 .zip | folder>] [--out <dir>]
+#                              [--language english|german|french|italian|spanish|swedish]
 #
 #   --game   the installed game folder (from a Windows PC, CrossOver, Parallels, another Mac...), the original
 #            CD (mounted, or a folder copied from it) or a disc image (.iso, .bin/.cue, .mdf/.mds, .img, .dmg);
 #            any language. The folder that holds GameData and FEData is found inside.
 #   --patch  Verok's community patch 1.06, needed when the game does not have it yet.
 #   --out    where the app goes (default: ~/Applications).
+#   --language  the game's language (menus and texts; speech is English on every disc). Default english.
+#            Any copy has all six: they are columns of one text table, picked by nfs5.ini's Language.
 #
 # Nothing is downloaded but the build tools: the Python packages capstone and pefile, CMake when it is
 # missing (all from PyPI) and the SDL3 source (GitHub, checksum checked). The game itself is never changed:
@@ -21,17 +24,19 @@ TOTAL=7
 step() { echo "STEP $1/$TOTAL $2"; echo "PHASE $3"; }
 fail() { echo "ERROR $*"; exit 1; }
 
-GAME_IN=""; PATCH_IN=""; OUT="$HOME/Applications"
+GAME_IN=""; PATCH_IN=""; OUT="$HOME/Applications"; LANG_IN=english
 while [ $# -gt 0 ]; do
   case "$1" in
     --game) GAME_IN=$2; shift 2;;
     --patch) PATCH_IN=$2; shift 2;;
     --out) OUT=$2; shift 2;;
+    --language) LANG_IN=$(echo "$2" | tr '[:upper:]' '[:lower:]'); shift 2;;
     *) fail "unknown option $1";;
   esac
 done
 [ -n "$GAME_IN" ] || fail "no game given (--game <folder or disc image>)"
 [ -e "$GAME_IN" ] || fail "not found: $GAME_IN"
+case "$LANG_IN" in english|german|french|italian|spanish|swedish) ;; *) fail "unknown language $LANG_IN";; esac
 JOBS=${JOBS:-$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || sysctl -n hw.ncpu)}
 DATA=recomp/data/nfs5-1.06
 want() { grep " $1\$" $DATA/SHA256SUMS | cut -d' ' -f1; }
@@ -117,10 +122,12 @@ else
   ditto "$PD" "$W"
   echo "patch 1.06 installed over the copy"
 fi
-# the port's settings for the patch (the address tables in $DATA belong to them)
-"$PY3" - "$W/nfs5.ini" <<'EOF'
+# the port's settings for the patch (the address tables in $DATA belong to them), and the language (it
+# changes no code: the patch writes the same bytes for every language)
+"$PY3" - "$W/nfs5.ini" "$LANG_IN" <<'EOF'
 import sys, re, os
-p = sys.argv[1]; want = {'thrashdriver': 'ThrashDriver=nglide', 'cpulimit': 'CpuLimit=2000'}
+p = sys.argv[1]
+want = {'thrashdriver': 'ThrashDriver=nglide', 'cpulimit': 'CpuLimit=2000', 'language': 'Language=' + sys.argv[2]}
 lines = open(p, newline='').read().splitlines() if os.path.exists(p) else []
 out = []
 for l in lines:

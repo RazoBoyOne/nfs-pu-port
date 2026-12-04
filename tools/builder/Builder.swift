@@ -34,6 +34,16 @@ func isNewer(_ a: String, than b: String) -> Bool {
 let builderVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
 /// Disc images the builder reads (.bin/.cue, .mdf/.mds and .img are raw CD images: converted during the build).
 let imageExtensions = ["iso", "dmg", "cdr", "bin", "cue", "img", "mdf", "mds"]
+/// The game's languages (nfs5.ini Language=): menus and texts; speech is English on every disc.
+let gameLanguages: [(code: String, name: String)] = [
+    ("english", "English"), ("german", "Deutsch"), ("french", "Français"),
+    ("italian", "Italiano"), ("spanish", "Español"), ("swedish", "Svenska")]
+/// The Mac's language when the game has it, else English.
+func systemGameLanguage() -> String {
+    let map = ["en": "english", "de": "german", "fr": "french", "it": "italian", "es": "spanish", "sv": "swedish"]
+    for l in Locale.preferredLanguages { if let g = map[String(l.prefix(2))] { return g } }
+    return "english"
+}
 let defaultOutput = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
 /// Where the builder works: the port's source, its build tools and intermediate files (never the player's saves,
 /// which are in ~/Library/Application Support/NFS Porsche).
@@ -69,6 +79,9 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     }
     @Published var cleanAfter: Bool = UserDefaults.standard.object(forKey: "cleanAfter") as? Bool ?? true {
         didSet { UserDefaults.standard.set(cleanAfter, forKey: "cleanAfter") }
+    }
+    @Published var language: String = UserDefaults.standard.string(forKey: "language") ?? systemGameLanguage() {
+        didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
     var installedGame: URL { outputDir.appendingPathComponent("NFS Porsche.app") }
 
@@ -136,7 +149,7 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
             cd "$1"
             shift 2
             exec tools/builder/build_app.sh "$@"
-            """, "builder", src.path, bundled.path, "--game", game.path, "--out", out.path]
+            """, "builder", src.path, bundled.path, "--game", game.path, "--out", out.path, "--language", language]
         if needsPatch, let p = patchURL { args += ["--patch", p.path] }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -421,6 +434,15 @@ struct ContentView: View {
 
     var options: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Language").foregroundColor(.secondary)
+                Picker("", selection: $m.language) {
+                    ForEach(gameLanguages, id: \.code) { Text($0.name).tag($0.code) }
+                }
+                .labelsHidden().fixedSize()
+                Text("Menus and texts; speech is in English.").font(.caption).foregroundColor(.secondary)
+                Spacer()
+            }
             HStack(spacing: 6) {
                 Text("Install to").foregroundColor(.secondary)
                 Image(systemName: "folder").foregroundColor(.secondary)
