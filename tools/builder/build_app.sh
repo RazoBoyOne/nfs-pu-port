@@ -3,8 +3,9 @@
 #
 #   tools/builder/build_app.sh --game <folder | .iso | .dmg> [--patch <patch 1.06 .zip | folder>] [--out <dir>]
 #
-#   --game   the installed game folder (from a Windows PC, CrossOver, Parallels, another Mac...) or a disc
-#            image; any language. The folder that holds GameData and FEData is found inside.
+#   --game   the installed game folder (from a Windows PC, CrossOver, Parallels, another Mac...), the original
+#            CD (mounted, or a folder copied from it) or a disc image (.iso, .bin/.cue, .mdf/.mds, .img, .dmg);
+#            any language. The folder that holds GameData and FEData is found inside.
 #   --patch  Verok's community patch 1.06, needed when the game does not have it yet.
 #   --out    where the app goes (default: ~/Applications).
 #
@@ -62,22 +63,40 @@ if [ ! -f build/deps/sdl3/lib/libSDL3.0.dylib ]; then
 fi
 
 step 3 "Finding the game" copy
+rm -rf build/builder; mkdir -p build/builder
 SRC=$GAME_IN
-case "$GAME_IN" in
-  *.iso|*.ISO|*.dmg|*.DMG|*.cdr|*.CDR)
-    M=$(mktemp -d /tmp/nfspu-disc.XXXXXX)
-    hdiutil attach -readonly -nobrowse -noverify -mountpoint "$M" "$GAME_IN" >/dev/null || fail "macOS can't open this disc image"
-    MOUNTS+=("$M"); SRC=$M;;
+mount_image() {
+  M=$(mktemp -d /tmp/nfspu-disc.XXXXXX)
+  hdiutil attach -readonly -nobrowse -noverify -mountpoint "$M" "$1" >/dev/null || return 1
+  MOUNTS+=("$M"); SRC=$M
+}
+case "$(echo "$GAME_IN" | tr '[:upper:]' '[:lower:]')" in
+  *.iso|*.dmg|*.cdr)
+    mount_image "$GAME_IN" || fail "macOS can't open this disc image";;
+  *.bin|*.cue|*.img|*.mdf|*.mds)
+    # raw CD images (2352-byte sectors): macOS opens only 2048-byte ones, so the data track is copied out first
+    echo "converting the CD image"
+    if ! mount_image "$GAME_IN" 2>/dev/null; then
+      ISO=$("$PY3" tools/builder/rawcd.py "$GAME_IN" build/builder/disc.iso) || fail "can't read this CD image"
+      mount_image "$ISO" || fail "macOS can't open this CD image"
+    fi;;
 esac
-[ -d "$SRC" ] || fail "neither a folder nor a disc image (.iso, .dmg): $GAME_IN"
+[ -d "$SRC" ] || fail "neither a folder nor a disc image (.iso, .bin/.cue, .mdf/.mds, .img, .dmg): $GAME_IN"
+# the folder that holds GameData and FEData: the installed game, or the root of the original CD (where the
+# installer copies them from)
 GDIR=$(find "$SRC" -maxdepth 4 -type d -iname GameData 2>/dev/null | while read -r d; do
-         p=$(dirname "$d"); [ -d "$p/FEData" ] && { echo "$p"; break; }; done)
+         p=$(dirname "$d"); [ -n "$(find "$p" -maxdepth 1 -type d -iname FEData)" ] && { echo "$p"; break; }; done)
 [ -n "$GDIR" ] || fail "no Porsche Unleashed game files (GameData and FEData) in $GAME_IN"
 echo "game files: $GDIR"
 W=build/builder/game
-rm -rf build/builder; mkdir -p build/builder
-ditto "$GDIR" "$W"
+mkdir -p "$W"
+# from a CD, the installer's own folders aren't needed
+rsync -a --exclude /DirectX --exclude /directx --exclude /setup --exclude /Setup --exclude /AutoRun --exclude /autorun \
+  "$GDIR/" "$W/"
 chmod -R u+w "$W"
+rm -f build/builder/disc.iso
+# an installed game has SaveData; a CD doesn't (the game fills it on the first start)
+[ -n "$(find "$W" -maxdepth 1 -type d -iname SaveData)" ] || mkdir "$W/SaveData"
 
 step 4 "Checking the community patch 1.06" patch
 ok_patch() { [ "$(sum_of "$1/nfs5.exe" 2>/dev/null)" = "$(want nfs5.exe)" ] &&

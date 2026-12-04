@@ -36,8 +36,8 @@ if [ $STANDALONE = 1 ]; then
   # nothing personal inside: no player profiles, records or replays (the game makes its own on the first
   # start; HUD layouts are the game's), no log of the last race
   mkdir "$APP/Contents/Resources/clean"
-  for f in XXhud1XX.hud XXhud2XX.hud; do cp "$GAME/SaveData/$f" "$APP/Contents/Resources/clean/"; done
-  rm -r "${APP:?}/Contents/Resources/game/SaveData"
+  for f in XXhud1XX.hud XXhud2XX.hud; do [ ! -f "$GAME/SaveData/$f" ] || cp "$GAME/SaveData/$f" "$APP/Contents/Resources/clean/"; done
+  rm -rf "${APP:?}/Contents/Resources/game/SaveData"
   mv "$APP/Contents/Resources/clean" "$APP/Contents/Resources/game/SaveData"
   rm -f "${APP:?}/Contents/Resources/game/fe_out.txt"
 else
