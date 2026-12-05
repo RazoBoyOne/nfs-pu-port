@@ -12,17 +12,39 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
   <img src="docs/screenshots/menu-hud.jpg" width="49%" alt="Quick race menu with the performance overlay">
 </p>
 
+## Getting the game running
+
+You need an Apple silicon Mac (M1 or newer) with macOS 13 or newer, your own copy of the game and Verok's
+community patch 1.06. The port carries no game files: **NFS Porsche Builder** makes the app from your copy, on your Mac.
+
+1. **Download the builder** (`NFS-Porsche-Builder-<version>.zip`) from [Releases](https://github.com/RazoBoyOne/nfs-pu-port/releases) and unzip it.
+2. **Open it.** It is not notarized by Apple, so macOS stops it the first time: open
+   **System Settings → Privacy & Security** and click **Open Anyway** next to "NFS Porsche Builder".
+3. **Choose your game:** the original CD (in a USB drive), an image of it (`.iso`, `.bin/.cue`, `.mdf/.mds`),
+   or a game folder installed on a PC. Any language.
+4. **Add the patch 1.06** if your copy doesn't have it yet:
+   [download it from PCGamingWiki](https://community.pcgamingwiki.com/files/file/2708-veroks-verokster-need-for-speed-v-porsche-unleashed-patch-v106/)
+   (`nfs5_pu_patch_1.06.zip`) and choose the zip. The builder installs it into a copy; your game is not changed.
+5. **Pick the language** (menus and texts; speech is English on every disc) and press **Build the game**.
+   A first build takes a few minutes. If Apple's Command Line Tools are missing, macOS offers to install them.
+
+`NFS Porsche.app` appears in `~/Applications` (or a folder you choose). Saves are kept in
+`~/Library/Application Support/NFS Porsche`, so building again (an update) keeps them. The builder checks GitHub
+for a newer version when it starts. More in [tools/builder/README.md](tools/builder/README.md).
+
+The game itself is not sold digitally today, as far as we know: use your original CD or a second-hand one.
+
 ## Highlights
 
 - **Runs natively on Apple Silicon.** 85–90 FPS with 7 opponents on an M5 Pro, about 2 W of CPU power for the game itself.
 - **Widescreen.** The game's wide mode is reshaped to your display, so there are no side bars, and the game draws its own HUD for that shape.
-- **Metal rendering.** The game's 3dfx Glide graphics are drawn with Apple's Metal (since 1.0.4; OpenGL before).
+- **Metal rendering.** The game's 3dfx Glide graphics are drawn with Apple's Metal.
 - **Sharp rendering.** The 3D is drawn at the window's full Retina resolution, whatever resolution the game itself runs at.
 - **Smooth frame pacing.** An even 60 FPS lock in races, while menus run at the display's refresh rate.
 - **Better sound.** Audio is mixed at the output device's own rate (48 kHz) with cubic interpolation.
 - **Gamepads.** Any controller macOS knows works through SDL3, including both sticks and the triggers.
 - **Performance overlay.** Shows chip, macOS, display, CPU/GPU load and temperatures, RAM, power draw, FPS and a frame-time graph.
-- **Standalone app.** A single `.app` with the game inside it, so it can run from any folder or a USB drive. Saves are kept in `~/Library/Application Support/NFS Porsche`.
+- **Standalone app.** A single `.app` with the game inside it, so it can run from any folder or a USB drive.
 
 ## Displays and resolution
 
@@ -67,35 +89,38 @@ Porsche.exe / nfs5.exe  ──►  discover.py  ──►  lift.py / gen.py  ─
   (8132 of 8322 functions match; the rest differ or could not be compared, see `docs/FINDINGS.md`).
 - **`docs/`** holds the plan (`PLAN.md`) and the findings about the game's code (`FINDINGS.md`).
 
-## Building
+## Building from source (developers)
 
-You need:
-- an Apple Silicon Mac; the build runs on **macOS 13 or newer** (`tools/build_env.sh`);
-- Xcode command-line tools, CMake (to build SDL3 for that macOS version);
-- Python 3 (`python3`, which the Command Line Tools include) with `capstone` and `pefile` in `tools/venv`;
-- your own copy of the game, with Verok's community patch 1.06 (its `nfs5.exe`, `nfs5.dll` and
-  `Drivers/glide3x/voodoo2z.dll`), in `NFS PU/Need For Speed - Porsche Unleashed/`.
+The builder runs `tools/builder/build_app.sh`, which works on its own too:
 
-Then build:
+```sh
+tools/builder/build_app.sh --game "<CD, disc image or game folder>" [--patch nfs5_pu_patch_1.06.zip] [--language german]
+```
+
+It needs only Apple's Command Line Tools: it sets up `tools/venv` (capstone, pefile, and CMake when missing, from
+PyPI), builds SDL3 3.4.22 from its release source for macOS 13+, copies the game to `build/builder/game`, installs
+the patch there and runs the steps below. The address tables for the patch's `nfs5.exe` are in
+`recomp/data/nfs5-1.06`, so neither `Porsche.exe` nor Ghidra is needed.
+
+The steps one by one, with a patched game in `NFS PU/Need For Speed - Porsche Unleashed/` (or `NFS_GAME=<folder>`):
 
 ```sh
 python3 -m venv tools/venv && tools/venv/bin/pip install capstone pefile   # once
-tools/deps/build_sdl3.sh             # SDL3 3.4.22 from its release source (checksum checked) for macOS 13+
-recomp/build_nfs5.sh                 # recompile the game code and its Glide driver (output in build/, never committed)
+tools/deps/build_sdl3.sh             # SDL3 from source (checksum checked)
+recomp/build_nfs5.sh                 # recompile the game code, the patch DLL and the Glide driver (output in build/)
 runtime/build.sh                     # link the runtime -> build/nfspu
 tools/app/make_app.sh --standalone   # self-contained build/NFS Porsche.app
+tools/builder/make_builder_app.sh    # the builder window -> build/NFS Porsche Builder.app
 ```
 
-Function discovery for `Porsche.exe` uses a function list exported from Ghidra (`tools/ghidra_scripts/ExportFunctions.java`).
 Rendering is Metal; the OpenGL backend is kept for debugging only (`NFS_RENDERER=gl`).
 
 ## Status
 
 [Changelog](CHANGELOG.md)
 
-Menus, races with opponents, the cockpit view, replays and saves work; not every track and mode has been played through yet.
+Menus, races with opponents (quick race, knockout, evolution), the cockpit view, replays and saves work; not every
+track and mode has been played through yet. Runs on macOS 13 and newer (Apple silicon only).
 One player reported a blank screen in a quick race before the first Evolution race; it has not been reproduced.
-Runs on macOS 13 and newer (Apple Silicon only).
 
-Next steps: a builder that makes the app from your own copy of the game, online multiplayer, then visuals
-(anti-aliasing, HD textures) and mods.
+Next: online multiplayer, then visuals (anti-aliasing, HD textures) and mods.

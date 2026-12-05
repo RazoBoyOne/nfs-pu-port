@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.1.0 (unreleased)
+
+### NFS Porsche Builder
+
+The port now comes as a **builder**: a small Mac app that makes `NFS Porsche.app` from your own copy of the game.
+Releases no longer carry game files.
+
+- Reads the original CD directly (in a USB drive), an image of it (`.iso`, `.bin/.cue`, `.mdf/.mds`, `.img`)
+  or a game folder installed on a PC. No Windows and no installer are needed.
+- Works with any copy in any language: it installs Verok's community patch 1.06 into a copy, so every copy
+  gets the same game code. Neither `Porsche.exe` nor Ghidra is needed any more.
+- Game language: English, German, French, Italian, Spanish or Swedish (menus and texts).
+- Progress in percent with the time left, a timed log in Details, Cancel.
+- Choose where the game is installed; build files are deleted when done (optional).
+- Checks GitHub for a newer version.
+- Needs only Apple's Command Line Tools (macOS offers to install them): no Homebrew, no CMake.
+
+### Fixed
+
+- The glow around a car's lights shook slightly in the menus (since 1.0.5).
+
+<details>
+<summary>Версия на русском</summary>
+
+### NFS Porsche Builder
+
+Порт теперь распространяется как **сборщик**: небольшое приложение для Mac, которое делает `NFS Porsche.app` из
+вашей собственной копии игры. В релизах больше нет файлов игры.
+
+- Читает оригинальный диск напрямую (в USB-приводе), его образ (`.iso`, `.bin/.cue`, `.mdf/.mds`, `.img`) или
+  папку игры, установленной на ПК. Не нужны ни Windows, ни установщик.
+- Работает с любой копией на любом языке: ставит в копию общественный патч 1.06 от Verok, поэтому код игры у всех
+  одинаковый. `Porsche.exe` и Ghidra больше не нужны.
+- Язык игры: английский, немецкий, французский, итальянский, испанский или шведский (меню и тексты).
+- Прогресс в процентах с оставшимся временем, журнал со временем в «Details», отмена сборки.
+- Можно выбрать, куда установить игру; файлы сборки удаляются после неё (по желанию).
+- Проверяет на GitHub, не вышла ли новая версия.
+- Нужны только Command Line Tools от Apple (macOS сама предложит их установить): без Homebrew и CMake.
+
+### Исправлено
+
+- Свечение вокруг фар и фонарей машины слегка дрожало в меню (с 1.0.5).
+
+</details>
+
 ## v1.0.5 (2026-12-03)
 
 ### The port now renders with Metal

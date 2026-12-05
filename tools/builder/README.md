@@ -1,4 +1,4 @@
-# Builder (draft)
+# NFS Porsche Builder
 
 Makes `NFS Porsche.app` from your own copy of the game. No game files come with it.
 
@@ -32,7 +32,7 @@ installs the patch over them. It reads the CD itself (a USB drive), a folder cop
 `.iso`, `.dmg`, `.cdr` are opened by macOS; raw CD images (`.bin/.cue`, `.mdf/.mds`, `.img`) are first turned into
 an `.iso` by `rawcd.py`. A missing `SaveData` folder is created (the game fills it on its first start).
 
-Tested (2026-12-04) with an image of the European disc (7 languages, version 3.2): it holds the same
+Tested (2026-12-04, again 2026-12-05 from a fresh clone: 2 min 8 s on 2 cores) with an image of the European disc (7 languages, version 3.2): it holds the same
 GameData/FEData as an installed copy (with patch 1.06 on top, the files match), the build gives game code
 byte-identical to the tested build, and the game runs: menus, profiles, races.
 
@@ -61,10 +61,20 @@ Only build tools: the Python packages `capstone` and `pefile` (and CMake when it
 SDL3 source from GitHub (checksum checked). Apple's Command Line Tools are needed; if they are missing, macOS
 offers to install them.
 
+## Cancel and errors
+
+Cancel stops the whole build at once (the compilers and the code translator too) and detaches a disc image the
+build opened. When a build stops with an error, the window shows the last line the build printed; Details has the
+full log with times, and Copy log puts it on the clipboard for a bug report.
+
+## Checking the window
+
+`BUILDER_SNAPSHOT=<dir>` draws the window in a few states to PNG files without showing it (design checks).
+
 ## Not done yet
 
 - Discs other than the European one: its root holds GameData and FEData as plain folders (the installer
   copies them), so the builder reads the CD or its image directly. A disc that keeps the game inside its
   installer would need that installer's format read.
-- A check that the generated code matches the tested build.
-- `BUILDER_SNAPSHOT=<dir>` draws the window in a few states to PNG files without showing it (design checks).
+- The builder is not notarized by Apple: macOS asks to confirm it once (System Settings → Privacy & Security →
+  Open Anyway). The game app is built on your Mac, so macOS opens it without asking.
