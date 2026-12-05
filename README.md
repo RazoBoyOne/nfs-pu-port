@@ -132,6 +132,7 @@ Rendering is Metal; the OpenGL backend is kept for debugging only (`NFS_RENDERER
 
 Menus, races with opponents (quick race, knockout, evolution), the cockpit view, replays and saves work; not every
 track and mode has been played through yet. Runs on macOS 13 and newer (Apple silicon only).
+Thin light lines can show through the main menu's movie window and the track map picture (to be fixed after 1.1.0).
 One player reported a blank screen in a quick race before the first Evolution race; it has not been reproduced.
 
 Next: online multiplayer, then visuals (anti-aliasing, HD textures) and mods.
