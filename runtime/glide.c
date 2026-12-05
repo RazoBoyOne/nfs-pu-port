@@ -155,15 +155,17 @@ static void emit(uint32_t v) {
 /* Seams in 2D pictures: the menus draw images (track maps, panels, movie windows) as textured tiles whose
    texture holds the picture with transparent padding around it, or the picture's other half. At
    640x480 the outermost pixels sample texel centres; drawn at the window's resolution they are
-   filtered with the padding: a thin dark line on every seam. A flat triangle (one depth, as 2D is)
+   filtered with the padding: a thin dark line on every seam. A flat triangle (2D: 1/w = 1)
    samples only within its own texture coordinates, half a texel inside, as at 640x480; 3D is not
    limited. Flat triangles also get their corners on whole game pixels (below). NFS_SEAMS=1 turns both off. */
 static void tri_box(float *o) {
     static int off = -1; if (off < 0) off = getenv("NFS_SEAMS") != NULL;
     if (off) return;
     float *v[3] = {o, o + VF, o + 2 * VF};
-    float w0 = v[0][3];
-    for (int i = 1; i < 3; i++) if (fabsf(v[i][3] - w0) > 1e-6f * fabsf(w0)) return;
+    /* 2D is drawn with 1/w = 1 (the menus give no w, and q 1). A 3D sprite also has one depth for its
+       corners (the glow around a car's lights, smoke), but its 1/w is that depth: it stays where the
+       game puts it, or it shakes by up to half a game pixel as the car turns */
+    for (int i = 0; i < 3; i++) if (v[i][3] != 1.0f) return;
     /* corners on whole game pixels: 640x480 covers a pixel when its centre is inside, so tiles that
        meet at 372.96 and 373.04 join there; drawn at the window's resolution the hairline between them
        left rows of background showing (dark lines through the track map and the movie windows) */
@@ -212,6 +214,7 @@ static void drawlog_tri(uint32_t v0, uint32_t v1, uint32_t v2) {
     uint32_t v[3] = {v0, v1, v2}; float x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     for (int i = 0; i < 3; i++) { float x = rdf(v[i] + off_xy), y = rdf(v[i] + off_xy + 4); x0 = fminf(x0, x); x1 = fmaxf(x1, x); y0 = fminf(y0, y); y1 = fmaxf(y1, y); }
     fprintf(drawlog, "box %.0f,%.0f-%.0f,%.0f ys %.4f %.4f %.4f oow %.6g %.6g %.6g", x0, y0, x1, y1, rdf(v[0] + off_xy + 4), rdf(v[1] + off_xy + 4), rdf(v[2] + off_xy + 4), off_w >= 0 ? rdf(v[0] + off_w) : -1, off_w >= 0 ? rdf(v[1] + off_w) : -1, off_w >= 0 ? rdf(v[2] + off_w) : -1);
+    fprintf(drawlog, " q %.6g %.6g %.6g z %.6g %.6g %.6g", off_q >= 0 ? rdf(v[0] + off_q) : -1, off_q >= 0 ? rdf(v[1] + off_q) : -1, off_q >= 0 ? rdf(v[2] + off_q) : -1, off_z >= 0 ? rdf(v[0] + off_z) : -1, off_z >= 0 ? rdf(v[1] + off_z) : -1, off_z >= 0 ? rdf(v[2] + off_z) : -1);
     for (int t = 0; t < 2; t++) {   /* each texture once, as PPM (alpha as a second image) next to the log */
         GTex *x = bound[t]; static uint32_t done[512]; static int nd;
         if (!x || off_st[t] < 0) continue;
