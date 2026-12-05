@@ -32,7 +32,13 @@ community patch 1.06. The port carries no game files: **NFS Porsche Builder** ma
 `~/Library/Application Support/NFS Porsche`, so building again (an update) keeps them. The builder checks GitHub
 for a newer version when it starts. More in [tools/builder/README.md](tools/builder/README.md).
 
-The game itself is not sold digitally today, as far as we know: use your original CD or a second-hand one.
+As far as we know, there's no official digital edition of the original PC game
+for sale. If you're looking for a copy, try a second-hand PC CD.
+
+And of course, please steer clear of these unofficial uploads on Internet Archive.
+
+- [Porsche Unleashed (EU, multilingual)](https://archive.org/details/need-for-speed-porsche-unleashed-eu-multi)
+- [Porsche 2000 v3.5 (PC, Multi6)](https://archive.org/details/need-for-speed-porsche-multi)
 
 ## Highlights
 
