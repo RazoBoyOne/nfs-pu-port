@@ -8,8 +8,8 @@ or a Windows compatibility layer: the game code runs natively, with a small nati
 > This repository holds no game files: the port reads them from your own copy of the game.
 
 <p align="center">
-  <img src="docs/screenshots/race.webp" width="49%" alt="Racing in the mountains, 8 cars, widescreen">
-  <img src="docs/screenshots/menu-hud.jpg" width="49%" alt="Quick race menu with the performance overlay">
+  <img src="docs/screenshots/race-autumn.webp" width="49%" alt="A race through an autumn forest, 8 cars, widescreen">
+  <img src="docs/screenshots/quick-race.webp" width="49%" alt="Quick race menu with a 911 Carrera 4">
 </p>
 
 ## Getting the game running
@@ -45,6 +45,17 @@ The game itself is not sold digitally today, as far as we know: use your origina
 - **Gamepads.** Any controller macOS knows works through SDL3, including both sticks and the triggers.
 - **Performance overlay.** Shows chip, macOS, display, CPU/GPU load and temperatures, RAM, power draw, FPS and a frame-time graph.
 - **Standalone app.** A single `.app` with the game inside it, so it can run from any folder or a USB drive.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/cockpit.webp" width="49%" alt="Cockpit view in the mountains">
+  <img src="docs/screenshots/race-hills.webp" width="49%" alt="A race on a wooded mountain road">
+  <img src="docs/screenshots/race-forest.webp" width="49%" alt="A race in a forest, the field ahead">
+  <img src="docs/screenshots/factory-driver.webp" width="49%" alt="Factory driver menu with the 911 GT1">
+  <img src="docs/screenshots/menu-hud.jpg" width="49%" alt="Quick race menu with the performance overlay">
+  <img src="docs/screenshots/builder.png" width="49%" alt="NFS Porsche Builder building the game">
+</p>
 
 ## Displays and resolution
 
