@@ -81,6 +81,19 @@ func duration(_ t: TimeInterval) -> String {
     let s = Int(t.rounded()); return s < 60 ? "\(s) s" : "\(s / 60) min \(s % 60) s"
 }
 
+/// The build's output, cut after its last complete line (a read can end inside a character).
+final class LineBuffer: @unchecked Sendable {
+    private var bytes = Data(); private let lock = NSLock()
+    func add(_ data: Data) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        bytes.append(data)
+        guard let nl = bytes.lastIndex(of: 10) else { return nil }
+        let s = String(decoding: bytes[..<(nl + 1)], as: UTF8.self)
+        bytes.removeSubrange(..<(nl + 1))
+        return s
+    }
+}
+
 struct Release: Decodable { let tag_name: String; let html_url: String; let body: String? }
 
 enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(String) }
@@ -157,7 +170,7 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
     func build() {
         guard let game = gameURL else { return }
         running = true; progress = 0; stepText = "Starting"; log = ""; lines = []; error = nil; resultApp = nil
-        phaseIndex = -1; phaseBase = 0; skipped = 0; started = Date(); pending = ""; timeLeft = nil
+        phaseIndex = -1; phaseBase = 0; skipped = 0; started = Date(); pending = ""; timeLeft = nil; cancelled = false
         let fm = FileManager.default
         let src = workDir.appendingPathComponent("source")
         let out = outputDir
@@ -184,9 +197,11 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = pipe
+        // bytes wait until their line is complete: a read can end inside a character (a path in Cyrillic, say),
+        // and such a piece doesn't decode on its own
+        let lineBuf = LineBuffer()
         pipe.fileHandleForReading.readabilityHandler = { h in
-            let data = h.availableData
-            guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
+            guard let s = lineBuf.add(h.availableData) else { return }
             Task { @MainActor in self.consume(s) }
         }
         p.terminationHandler = { proc in
@@ -204,6 +219,8 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
                     self.resultApp = out.appendingPathComponent("NFS Porsche.app")
                     self.readInstalled()
                     if clean { try? FileManager.default.removeItem(at: workDir) }
+                } else if self.cancelled {
+                    self.error = nil; self.stepText = "Cancelled"
                 } else if self.error == nil {
                     // the last line the build printed (not a progress marker) says what went wrong
                     let last = self.lines.last { $0.kind == .detail }?.text
@@ -215,7 +232,24 @@ enum GameState: Equatable { case none, folder(patched: Bool), image, invalid(Str
         do { try p.run(); process = p } catch { self.error = error.localizedDescription; running = false }
     }
 
-    func cancel() { process?.terminate() }
+    /// Stops the whole build: the script waits for the command it is running (a compiler, the code translator),
+    /// so those are stopped first, deepest first; then the script ends and detaches a disc image it opened.
+    func cancel() {
+        guard let p = process, p.isRunning else { return }
+        cancelled = true
+        let ps = Process(); ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-axo", "pid=,ppid="]
+        let out = Pipe(); ps.standardOutput = out
+        guard (try? ps.run()) != nil else { p.terminate(); return }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); ps.waitUntilExit()
+        var children: [Int32: [Int32]] = [:]
+        for l in text.split(separator: "\n") {
+            let n = l.split(separator: " ").compactMap { Int32($0) }
+            if n.count == 2 { children[n[1], default: []].append(n[0]) }
+        }
+        func stop(_ pid: Int32) { for c in children[pid] ?? [] { stop(c) }; kill(pid, SIGTERM) }
+        stop(p.processIdentifier)
+    }
+    private var cancelled = false
 
     /// Parts the build skips (tools kept from an earlier build) leave the total: the bar starts at 0 and moves
     /// evenly instead of jumping over them.
