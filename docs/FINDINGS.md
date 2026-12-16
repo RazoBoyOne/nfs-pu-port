@@ -305,3 +305,15 @@ Next step: find what the loop waits for between frames.
 - `GUEST_TSO` (cpu.h) is applied only to the files holding threaded code (`recomp/tso_select.py`): files, sound, streams, movies, CRT.
   Cost on Auvergne with 7 opponents: about 3.5% unlocked, none visible with the 60 FPS lock; on all code it was about 10%.
 - It does not protect the rest of the game, and does not replace locks (see 0x56c540).
+
+## Guest memory base and the malloc nano zone (2026-12-16, issue #2)
+
+- Report: M1, macOS 15.8.3, builder 1.1.0 stops at patch extraction: "guest memory could not be mapped at
+  0x600000000000 (got 0x600020000000)", every time, after a reboot too.
+- Cause: up to macOS 15, malloc's nano zone on Apple Silicon is placed at 0x600000000000 (the familiar 0x6000...
+  heap pointers), so the fixed 4 GB guest mapping finds it taken and the kernel puts it 512 MB higher.
+  Not reproducible here: on macOS 27 small allocations land near 0x1_0000_0000 (MallocNanoZone=1 too), and
+  0x600000000000 maps fine.
+- Fix: `MEM_FIXED` = 0x500000000000 (cpu.h, e-Racer too). The reporter built with the same change on M1 / macOS 15
+  and raced. Proven here only that the port still builds and runs on macOS 27 with the new base; not tested by us
+  on macOS 15.

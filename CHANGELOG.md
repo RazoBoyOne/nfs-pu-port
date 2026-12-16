@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 (unreleased)
+
+- Fixed: on macOS 15 and older on Apple Silicon the build stopped at patch extraction with "guest memory could
+  not be mapped at 0x600000000000". The system memory allocator uses that address there; the game's memory now
+  starts at 0x500000000000. Thanks to the reporter of issue #2, who found the same fix.
+- Исправлено: на macOS 15 и старше на Apple Silicon сборка останавливалась на распаковке патча с ошибкой
+  «guest memory could not be mapped at 0x600000000000». Там этот адрес занимает системный распределитель памяти;
+  память игры теперь начинается с 0x500000000000. Спасибо автору issue #2, он нашёл то же исправление.
+
 ## v1.1.0 (2026-12-05)
 
 ### NFS Porsche Builder

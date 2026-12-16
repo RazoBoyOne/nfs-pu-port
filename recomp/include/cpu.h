@@ -40,8 +40,9 @@ typedef struct CPU {
 } CPU;
 
 /* base of the 4 GB guest address space: mapped at this fixed host address at start, so every
-   guest memory access uses a constant base (no reload of a global pointer after each store) */
-#define MEM_FIXED 0x600000000000ull
+   guest memory access uses a constant base (no reload of a global pointer after each store).
+   Not 0x600000000000: up to macOS 15 the malloc nano zone on Apple Silicon starts there (issue #2). */
+#define MEM_FIXED 0x500000000000ull
 #define MEM ((uint8_t *)MEM_FIXED)
 
 void guest_abort(CPU *c, uint32_t eip, const char *why) __attribute__((noreturn));
